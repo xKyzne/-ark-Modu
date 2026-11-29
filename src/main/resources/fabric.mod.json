@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "challengeroulette",
+  "version": "0.1.0",
+  "name": "Challenge Roulette",
+  "description": "Her 15 dakikada bir rastgele challenge.",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.example.challengeroulette.ChallengeMod"],
+    "client": ["com.example.challengeroulette.client.ChallengeClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": ">=26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

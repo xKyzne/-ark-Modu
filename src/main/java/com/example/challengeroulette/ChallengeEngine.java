@@ -1,0 +1,169 @@
+package com.example.challengeroulette;
+
+import com.google.gson.Gson;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.storage.LevelResource;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** Sunucu mantığı. Tek oyunculu için: istemci HUD'u bu statik alanları okur. */
+public final class ChallengeEngine {
+    public static final int SPIN_ANIM = 160;   // şerit kayma süresi (tick)
+    public static final int SPIN_TOTAL = 220;  // kayma + kazanan büyütme + çıkış
+    public static final int CARD_TOTAL = 140;  // kart: 1 sn giriş + 5 sn bekleme + 1 sn çıkış
+    public static volatile int cardTick = -1;
+    public static volatile int cardId = 0;
+
+    public static volatile boolean running = false;
+    public static volatile int intervalTicks = 15 * 60 * 20;
+    public static volatile int tickCounter = 0;
+    public static final List<Integer> remaining = new CopyOnWriteArrayList<>();
+    public static final List<Integer> active = new CopyOnWriteArrayList<>();
+
+    public static volatile int spinTick = -1;
+    public static volatile int spinWinner = 0;
+    public static volatile long spinSeed = 0;
+    public static volatile int[] spinPool = new int[0];
+
+    private static final Random RNG = new Random();
+
+    static class Data {
+        boolean running;
+        int interval;
+        int counter;
+        List<Integer> remaining;
+        List<Integer> active;
+    }
+
+    public static void resetState() {
+        running = false;
+        intervalTicks = 15 * 60 * 20;
+        tickCounter = 0;
+        spinTick = -1;
+        cardTick = -1;
+        Rules.reset();
+        active.clear();
+        remaining.clear();
+        for (int i = 1; i <= Challenges.COUNT; i++) remaining.add(i);
+    }
+
+    public static void start() {
+        if (remaining.isEmpty() && active.isEmpty()) resetState();
+        running = true;
+    }
+
+    public static void tick(MinecraftServer server) {
+        if (cardTick >= 0) {
+            cardTick++;
+            if (cardTick >= CARD_TOTAL) cardTick = -1;
+        }
+        Rules.tick(server);
+        if (!running) return;
+        int gt = server.getTickCount();
+        if (gt % 20 == 0) applyEffects(server);
+        if (gt % 1200 == 0) save(server);
+        if (spinTick >= 0) {
+            spinTick++;
+            if (spinTick >= SPIN_TOTAL) {
+                int w = spinWinner;
+                spinTick = -1;
+                tickCounter = 0;
+                activate(server, w);
+            }
+            return;
+        }
+        tickCounter++;
+        if (tickCounter >= intervalTicks) startSpin(server);
+    }
+
+    public static boolean startSpin(MinecraftServer server) {
+        if (spinTick >= 0) return false;
+        if (remaining.isEmpty()) {
+            running = false;
+            broadcast(server, "Tum challenge'lar bitti.");
+            return false;
+        }
+        int[] pool = remaining.stream().mapToInt(Integer::intValue).toArray();
+        int winner = pool[RNG.nextInt(pool.length)];
+        remaining.remove(Integer.valueOf(winner));
+        spinPool = pool;
+        spinSeed = RNG.nextLong();
+        spinWinner = winner;
+        spinTick = 0;
+        tickCounter = 0;
+        return true;
+    }
+
+    public static void activate(MinecraftServer server, int id) {
+        ChallengeDef d = Challenges.get(id);
+        if (d == null) return;
+        remaining.remove(Integer.valueOf(id));
+        if (!active.contains(id)) active.add(id);
+        cardId = id;
+        cardTick = 0;
+        broadcast(server, "Challenge: " + d.title + " | Fikir: " + d.youtuber);
+        save(server);
+    }
+
+    private static void applyEffects(MinecraftServer server) {
+        for (int id : active) {
+            ChallengeDef d = Challenges.get(id);
+            if (d == null || d.secondly == null) continue;
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) d.secondly.accept(p);
+        }
+    }
+
+    public static boolean isActive(int id) {
+        return active.contains(id);
+    }
+
+    public static void run(MinecraftServer server, String cmd) {
+        try {
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack().withSuppressedOutput(), cmd);
+        } catch (Exception ignored) {}
+    }
+
+    public static void broadcast(MinecraftServer server, String msg) {
+        server.getPlayerList().broadcastSystemMessage(Component.literal(msg), false);
+    }
+
+    private static Path file(MinecraftServer s) {
+        return s.getWorldPath(LevelResource.ROOT).resolve("challengeroulette.json");
+    }
+
+    public static void save(MinecraftServer server) {
+        try {
+            Data d = new Data();
+            d.running = running;
+            d.interval = intervalTicks;
+            d.counter = tickCounter;
+            d.remaining = new ArrayList<>(remaining);
+            d.active = new ArrayList<>(active);
+            if (spinTick >= 0 && !d.active.contains(spinWinner)) d.active.add(spinWinner);
+            Files.writeString(file(server), new Gson().toJson(d));
+        } catch (Exception ignored) {}
+    }
+
+    public static void load(MinecraftServer server) {
+        resetState();
+        try {
+            Path f = file(server);
+            if (!Files.exists(f)) return;
+            Data d = new Gson().fromJson(Files.readString(f), Data.class);
+            if (d == null) return;
+            running = d.running;
+            if (d.interval > 0) intervalTicks = d.interval;
+            tickCounter = d.counter;
+            if (d.remaining != null) { remaining.clear(); remaining.addAll(d.remaining); }
+            if (d.active != null) { active.clear(); active.addAll(d.active); }
+        } catch (Exception ignored) {}
+    }
+
+    private ChallengeEngine() {}
+}

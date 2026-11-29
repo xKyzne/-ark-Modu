@@ -1,0 +1,304 @@
+package com.example.challengeroulette;
+
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.MapColor;
+import net.minecraft.world.phys.AABB;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.UUID;
+
+/** Challenge kuralları. Numara = challenge numarası. */
+public final class Rules {
+    private static final Set<String> BOSSES = Set.of("minecraft:ender_dragon", "minecraft:wither", "minecraft:elder_guardian");
+    private static final Set<String> EXTRA_OK = Set.of("minecraft:villager", "minecraft:wandering_trader", "minecraft:iron_golem", "minecraft:snow_golem");
+    private static final Set<MapColor> GREENS = Set.of(MapColor.GRASS, MapColor.PLANT, MapColor.COLOR_GREEN, MapColor.COLOR_LIGHT_GREEN);
+    private static final Random RNG = new Random();
+    private static List<String> randomPool = null;
+    private static int lastRandomSpawn = -100;
+
+    private static final class Clean {
+        final ServerLevel level; final double x, y, z; int ttl;
+        Clean(ServerLevel level, double x, double y, double z, int ttl) {
+            this.level = level; this.x = x; this.y = y; this.z = z; this.ttl = ttl;
+        }
+    }
+    private static final List<Clean> cleans = new ArrayList<>();
+
+    // 3 - Ozayfy: kütük kırmaya başlayınca [başlangıç, bitiş] tick
+    private static final Map<UUID, int[]> mining = new HashMap<>();
+
+    // 4 - Denizhix
+    private static final int RADIUS = 10, PER_TICK = 6;
+    private static final List<int[]> OFFSETS = new ArrayList<>();
+    private static int sweepCursor = 0;
+    static {
+        for (int dx = -RADIUS; dx <= RADIUS; dx++)
+            for (int dz = -RADIUS; dz <= RADIUS; dz++)
+                if (dx * dx + dz * dz <= RADIUS * RADIUS) OFFSETS.add(new int[]{dx, dz});
+        OFFSETS.sort(Comparator.comparingInt(o -> o[0] * o[0] + o[1] * o[1]));
+    }
+
+    // 7 - Xanthus
+    private static final class BState { boolean lastUsing; int lastCount; int protectedUntil; int nextBlind = -1; }
+    private static final Map<UUID, BState> bstates = new HashMap<>();
+
+    public static void reset() {
+        cleans.clear();
+        mining.clear();
+        bstates.clear();
+        lastRandomSpawn = -100;
+        sweepCursor = 0;
+    }
+
+    public static void register() {
+        ServerMessageEvents.CHAT_MESSAGE.register((message, sender, params) ->
+            onChat(message.decoratedContent().getString(), sender));
+        ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) -> {
+            if (damageTaken > 0 && entity instanceof ServerPlayer p) onPlayerDamaged(p);
+        });
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, source) -> onDeath(entity));
+
+        AttackBlockCallback.EVENT.register((player, world, hand, pos, direction) -> {
+            if (world.isClientSide() || !(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
+            if (!ChallengeEngine.isActive(3)) return InteractionResult.PASS;
+            MinecraftServer server = world.getServer();
+            if (server == null) return InteractionResult.PASS;
+            if (world.getBlockState(pos).is(BlockTags.LOGS)) {
+                int now = server.getTickCount();
+                mining.put(sp.getUUID(), new int[]{now, now + 100});
+            } else {
+                mining.remove(sp.getUUID());
+            }
+            return InteractionResult.PASS;
+        });
+        PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, blockEntity) -> {
+            if (player instanceof ServerPlayer sp) mining.remove(sp.getUUID());
+        });
+    }
+
+    private static void damage(MinecraftServer server, ServerPlayer p) {
+        ChallengeEngine.run(server, "damage " + p.getStringUUID() + " 1 minecraft:generic");
+    }
+
+    // 1 - NexaCore: chat'e yazılan mob yanında doğar
+    private static void onChat(String text, ServerPlayer sender) {
+        if (!ChallengeEngine.isActive(1)) return;
+        MinecraftServer server = sender.level().getServer();
+        if (server == null) return;
+        Identifier id = Identifier.tryParse(text.trim().toLowerCase(Locale.ROOT).replace(' ', '_'));
+        if (id == null) return;
+        var opt = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
+        if (opt.isEmpty()) return;
+        EntityType<?> type = opt.get();
+        String key = id.toString();
+        if (BOSSES.contains(key) || !type.canSummon()) return;
+        if (type.getCategory() == MobCategory.MISC && !EXTRA_OK.contains(key)) return;
+        String uuid = sender.getStringUUID();
+        server.execute(() -> ChallengeEngine.run(server, "execute at " + uuid + " run summon " + key + " ^ ^ ^2"));
+    }
+
+    // 5 - Oksib: hasar alınca rastgele mob, 8 - Milyo: hasar alınca miyav
+    private static void onPlayerDamaged(ServerPlayer p) {
+        MinecraftServer server = p.level().getServer();
+        if (server == null) return;
+        String uuid = p.getStringUUID();
+        if (ChallengeEngine.isActive(8)) {
+            ChallengeEngine.run(server, "execute at " + uuid + " run playsound minecraft:entity.cat.ambient master @a ~ ~ ~ 1 1");
+        }
+        if (ChallengeEngine.isActive(5)) {
+            int now = server.getTickCount();
+            if (now - lastRandomSpawn >= 10) {
+                lastRandomSpawn = now;
+                String mob = randomMob();
+                if (mob != null) ChallengeEngine.run(server, "execute at " + uuid + " run summon " + mob + " ~ ~ ~");
+            }
+        }
+    }
+
+    private static String randomMob() {
+        if (randomPool == null) {
+            List<String> list = new ArrayList<>();
+            for (EntityType<?> t : BuiltInRegistries.ENTITY_TYPE) {
+                String key = BuiltInRegistries.ENTITY_TYPE.getKey(t).toString();
+                if (!t.canSummon() || BOSSES.contains(key)) continue;
+                if (t.getCategory() == MobCategory.MISC) continue;
+                list.add(key);
+            }
+            randomPool = list;
+        }
+        return randomPool.isEmpty() ? null : randomPool.get(RNG.nextInt(randomPool.size()));
+    }
+
+    // 10 - HamsiTe: hayvanlardan yemek düşmez
+    private static void onDeath(LivingEntity entity) {
+        if (!ChallengeEngine.isActive(10)) return;
+        if (!(entity instanceof Mob) || entity instanceof Enemy) return;
+        if (!(entity.level() instanceof ServerLevel level)) return;
+        cleanFood(level, entity.getX(), entity.getY(), entity.getZ());
+        cleans.add(new Clean(level, entity.getX(), entity.getY(), entity.getZ(), 3));
+    }
+
+    private static void cleanFood(ServerLevel level, double x, double y, double z) {
+        for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, new AABB(x - 4, y - 2, z - 4, x + 4, y + 3, z + 4))) {
+            if (ie.getItem().has(DataComponents.FOOD)) ie.discard();
+        }
+    }
+
+    // 2 - SucukYm: yeşil bloğa dokunan oyuncu saniyede yarım kalp hasar alır
+    private static void greenTouch(MinecraftServer server, ServerPlayer p) {
+        if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
+        AABB bb = p.getBoundingBox();
+        int x0 = (int) Math.floor(bb.minX - 0.1), x1 = (int) Math.floor(bb.maxX + 0.1);
+        int y0 = (int) Math.floor(bb.minY - 0.1), y1 = (int) Math.floor(bb.maxY + 0.1);
+        int z0 = (int) Math.floor(bb.minZ - 0.1), z1 = (int) Math.floor(bb.maxZ + 0.1);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                for (int z = z0; z <= z1; z++) {
+                    pos.set(x, y, z);
+                    BlockState st = level.getBlockState(pos);
+                    if (st.isAir()) continue;
+                    if (GREENS.contains(st.getMapColor(level, pos))) {
+                        damage(server, p);
+                        return;
+                    }
+                }
+    }
+
+    // 4 - Denizhix: yüzeydeki kütükleri sil (oyuncunun çevresindeki chunk'ları döngüyle tarar)
+    private static void sweepLogs(MinecraftServer server) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (!(p.level() instanceof ServerLevel level) || level.dimension() != Level.OVERWORLD) continue;
+            int pcx = p.blockPosition().getX() >> 4;
+            int pcz = p.blockPosition().getZ() >> 4;
+            for (int k = 0; k < PER_TICK; k++) {
+                int[] o = OFFSETS.get((sweepCursor + k) % OFFSETS.size());
+                sweepChunk(level, pcx + o[0], pcz + o[1]);
+            }
+        }
+        sweepCursor = (sweepCursor + PER_TICK) % OFFSETS.size();
+    }
+
+    private static void sweepChunk(ServerLevel level, int cx, int cz) {
+        if (!level.hasChunk(cx, cz)) return;
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int dx = 0; dx < 16; dx++) {
+            for (int dz = 0; dz < 16; dz++) {
+                int x = (cx << 4) + dx, z = (cz << 4) + dz;
+                int top = level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+                for (int y = top - 1; y >= Math.max(-64, top - 64); y--) {
+                    pos.set(x, y, z);
+                    BlockState st = level.getBlockState(pos);
+                    if (st.is(BlockTags.LOGS)) {
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
+                    } else if (st.is(BlockTags.LEAVES) || st.isAir() || st.canBeReplaced()) {
+                        continue;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // 7 - Xanthus: 15 saniyede bir körlük, süt içersen 30 saniye koruma
+    private static int countMilk(ServerPlayer p) {
+        int c = 0;
+        for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+            ItemStack st = p.getInventory().getItem(i);
+            if (st.is(Items.MILK_BUCKET)) c += st.getCount();
+        }
+        return c;
+    }
+
+    private static void blindness(MinecraftServer server, int now) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            BState s = bstates.computeIfAbsent(p.getUUID(), k -> new BState());
+            if (s.nextBlind < 0) s.nextBlind = now + 300;
+            boolean using = p.isUsingItem() && p.getUseItem().is(Items.MILK_BUCKET);
+            int count = countMilk(p);
+            if (s.lastUsing && !using && count < s.lastCount) s.protectedUntil = now + 600;
+            s.lastUsing = using;
+            s.lastCount = count;
+            if (now >= s.nextBlind) {
+                s.nextBlind = now + 300;
+                if (now >= s.protectedUntil && p.isAlive()) {
+                    int sec = 1 + RNG.nextInt(2);
+                    ChallengeEngine.run(server, "effect give " + p.getStringUUID() + " minecraft:blindness " + sec + " 0 true");
+                }
+            }
+        }
+    }
+
+    // Her tick
+    public static void tick(MinecraftServer server) {
+        int now = server.getTickCount();
+
+        if (ChallengeEngine.isActive(6)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (!p.isAlive() || !p.onGround()) continue;
+                BlockState feet = p.level().getBlockState(p.blockPosition());
+                BlockState below = p.level().getBlockState(p.blockPosition().below());
+                boolean dirt = below.is(BlockTags.DIRT) || below.is(Blocks.FARMLAND) || below.is(Blocks.DIRT_PATH)
+                    || feet.is(Blocks.FARMLAND) || feet.is(Blocks.DIRT_PATH);
+                if (dirt) ChallengeEngine.run(server, "kill " + p.getStringUUID());
+            }
+        }
+
+        if (ChallengeEngine.isActive(2) && now % 20 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) greenTouch(server, p);
+        }
+
+        if (ChallengeEngine.isActive(3)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                int[] m = mining.get(p.getUUID());
+                if (m == null) continue;
+                if (now > m[1] || !p.isAlive()) { mining.remove(p.getUUID()); continue; }
+                if ((now - m[0]) % 20 == 10) damage(server, p);
+            }
+        }
+
+        if (ChallengeEngine.isActive(4)) sweepLogs(server);
+        if (ChallengeEngine.isActive(7)) blindness(server, now);
+
+        Iterator<Clean> it = cleans.iterator();
+        while (it.hasNext()) {
+            Clean c = it.next();
+            cleanFood(c.level, c.x, c.y, c.z);
+            if (--c.ttl <= 0) it.remove();
+        }
+    }
+
+    private Rules() {}
+}
