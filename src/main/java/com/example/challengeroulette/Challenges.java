@@ -4,12 +4,16 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class Challenges {
-    public static final int COUNT = 30;
+    public static final int COUNT = 29;
     public static final List<ChallengeDef> ALL = new ArrayList<>();
 
     private static final String[] NAMES = {
         "NexaCore", "SucukYm", "Ozayfy", "Denizhix", "Oksib",
-        "Koyuun", "Xanthus", "Milyo", "Wuzi", "HamsiTe"
+        "Koyuun", "Xanthus", "Milyo", "Wuzi", "HamsiTe",
+        "Pugo", "Kabak", "Sagoo", "DioWind", "Yuser",
+        "Fotrix", "KöfteQ", "Emoli", "Mexrt", "YasoSoda",
+        "Freaksting", "LucaFlaat_", "BnPink", "Walther White", "Arednell",
+        "Ligox", "ItzRealKagan", "Atleeth", "Leah"
     };
     private static final String[] TITLES = {
         "Chat'e yazdığın mob yanında doğar",
@@ -21,7 +25,26 @@ public final class Challenges {
         "Her 15 saniyede körlük gelir, süt içersen 30 saniye korunursun",
         "Hasar alırsan miyavlarsın",
         "Koyunlar Milyo olup seni piston makinesine itmeye çalışır",
-        "Hayvanlardan yemek düşmez"
+        "Hayvanlardan yemek düşmez",
+        "Verity'ler etrafta gezer ve seni takip eder",
+        "5 dakika envanter kapalı, sadece hotbar",
+        "Suya girersen hasar alırsın",
+        "Açlık 10'dan 7'ye düşerse yarım kalp gider",
+        "Boyun 3 blok olur, büyürsün",
+        "Baktığın çimen blokları yok olur",
+        "Altın zırh giysen de piglinler saldırır",
+        "Ağaç yaprakları yok olur",
+        "Kalkanı artık kullanamazsın",
+        "5 dakika kontroller ters",
+        "5 tam kalp kaybedersen envanterinden rastgele eşya silinir",
+        "10 dakika boyunca tüm moblar sana saldırır",
+        "Vegan ol: sadece elma, havuç ve ekmek yiyebilirsin",
+        "Maden bloğuna dokunursan ölürsün, ama kırabilirsin",
+        "Pişmiş hiçbir şeyi yiyemezsin",
+        "Her crafting table'a tıklayınca matematik sorusu gelir",
+        "Lavlar yok olur",
+        "Balta kullanmak yasak",
+        "Yerçekimine kapılan bloklara değme"
     };
 
     static {

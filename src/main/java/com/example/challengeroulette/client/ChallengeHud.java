@@ -17,19 +17,39 @@ public final class ChallengeHud {
     private static final int EDGE = 0xFF000000;
     private static final int WHITE = 0xFFFFFFFF;
     private static final int TEX = 32; // kafa resimlerinin boyutu (32x32)
+
     private static long cachedSeed = Long.MIN_VALUE;
     private static int[] strip = new int[0];
+    private static boolean warmed = false;
+
+    // kart önbelleği (her karede yeniden hesaplanmasın)
+    private static int cardCacheId = -1, cardCacheW = -1;
+    private static List<String> cardLines = new ArrayList<>();
+
+    // sağ üst bilgi önbelleği
+    private static int infoOpen = -1, infoKey = -99;
+    private static String infoA = "", infoB = "";
+    private static int infoWa = 0, infoWb = 0;
 
     private static float clamp(float t) { return Math.max(0f, Math.min(1f, t)); }
-    private static float easeOut(float t) { t = clamp(t); return 1f - (1f - t) * (1f - t) * (1f - t); }
+    private static float easeOut(float t) { t = clamp(t); float v = 1f - t; return 1f - v * v * v; }
     private static float easeInOut(float t) {
         t = clamp(t);
-        return t < 0.5f ? 4f * t * t * t : 1f - (float) Math.pow(-2f * t + 2f, 3) / 2f;
+        if (t < 0.5f) return 4f * t * t * t;
+        float v = -2f * t + 2f;
+        return 1f - v * v * v / 2f;
     }
 
     public static void render(GuiGraphicsExtractor g, DeltaTracker dt) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
+        if (!warmed) {
+            // Kafa dokuları ilk çizimde yüklenir ve takılma yapar; bunu dünyaya girerken yapalım.
+            for (ChallengeDef d : Challenges.ALL) {
+                g.blit(RenderPipelines.GUI_TEXTURED, d.head, 0, 0, 0f, 0f, 1, 1, TEX, TEX, TEX, TEX);
+            }
+            warmed = true;
+        }
         int sw = mc.getWindow().getGuiScaledWidth();
         int sh = mc.getWindow().getGuiScaledHeight();
         float partial = dt.getGameTimeDeltaPartialTick(false);
@@ -38,6 +58,38 @@ public final class ChallengeHud {
         if (st >= 0) spin(g, mc, partial, sw, sh, u, st);
         int ct = ChallengeEngine.cardTick;
         if (ct >= 0) card(g, mc, partial, sw, sh, u, ct);
+        info(g, mc, sw);
+    }
+
+    // Sağ üst: kaç challenge açık, sıradakine ne kadar var
+    private static void info(GuiGraphicsExtractor g, Minecraft mc, int sw) {
+        int open = ChallengeEngine.active.size();
+        int key;
+        String b;
+        if (ChallengeEngine.spinTick >= 0) {
+            key = -1;
+            b = "Çevriliyor...";
+        } else if (!ChallengeEngine.running) {
+            key = -3;
+            b = "Durdu";
+        } else {
+            int left = Math.max(0, (ChallengeEngine.intervalTicks - ChallengeEngine.tickCounter) / 20);
+            key = left;
+            b = "Sıradaki: " + (left / 60) + ":" + String.format("%02d", left % 60);
+        }
+        if (open != infoOpen || key != infoKey) {
+            infoOpen = open;
+            infoKey = key;
+            infoA = "Açık: " + open;
+            infoB = b;
+            infoWa = mc.font.width(infoA);
+            infoWb = mc.font.width(infoB);
+        }
+        int w = Math.max(infoWa, infoWb);
+        int x2 = sw - 4, x1 = x2 - w - 10, y = 4;
+        g.fill(x1, y, x2, y + 26, 0x88000000);
+        g.text(mc.font, infoA, x2 - 5 - infoWa, y + 4, WHITE, true);
+        g.text(mc.font, infoB, x2 - 5 - infoWb, y + 14, 0xFFBBBBBB, false);
     }
 
     private static void spin(GuiGraphicsExtractor g, Minecraft mc, float partial, int sw, int sh, float u, int st) {
@@ -68,12 +120,14 @@ public final class ChallengeHud {
 
         float e = easeOut(t / ChallengeEngine.SPIN_ANIM);
         float offset = (WIN_INDEX * item + item / 2f - sw / 2f) * e;
-        for (int i = 0; i < strip.length; i++) {
-            int x = Math.round(i * item - offset);
-            if (x + item < 0 || x > sw) continue;
+        int first = Math.max(0, (int) Math.floor(offset / item));
+        int last = Math.min(strip.length - 1, (int) Math.floor((offset + sw) / item));
+        int hy = y1 + (barH - icon) / 2, hox = (item - icon) / 2;
+        for (int i = first; i <= last; i++) {
             ChallengeDef d = Challenges.get(strip[i]);
             if (d == null) continue;
-            g.blit(RenderPipelines.GUI_TEXTURED, d.head, x + (item - icon) / 2, y1 + (barH - icon) / 2, 0f, 0f, icon, icon, TEX, TEX, TEX, TEX);
+            int x = Math.round(i * item - offset);
+            g.blit(RenderPipelines.GUI_TEXTURED, d.head, x + hox, hy, 0f, 0f, icon, icon, TEX, TEX, TEX, TEX);
         }
 
         float r = easeOut((t - ChallengeEngine.SPIN_ANIM) / 16f);
@@ -124,7 +178,12 @@ public final class ChallengeHud {
         int p = Math.round(7 * uc);
         int head = Math.round(24 * uc);
         int headerH = head + 2 * p;
-        List<String> lines = wrap(mc, d.title, cardW - 2 * p);
+        if (d.id != cardCacheId || cardW != cardCacheW) {
+            cardLines = wrap(mc, d.title, cardW - 2 * p);
+            cardCacheId = d.id;
+            cardCacheW = cardW;
+        }
+        List<String> lines = cardLines;
         int bodyH = lines.size() * 12 + 2 * p + 4;
         int cardH = headerH + 1 + bodyH + 3;
         int x1 = (sw - cardW) / 2;
@@ -139,7 +198,7 @@ public final class ChallengeHud {
         g.fill(x1, y1 + headerH, x2, y1 + headerH + 1, EDGE);
 
         int hx = x1 + p, hy = y1 + p;
-        g.fill(hx - 2, hy - 2, hx + head + 2, hy + head + 2, 0xFFFFFFFF);
+        g.fill(hx - 2, hy - 2, hx + head + 2, hy + head + 2, WHITE);
         g.blit(RenderPipelines.GUI_TEXTURED, d.head, hx, hy, 0f, 0f, head, head, TEX, TEX, TEX, TEX);
         int ty = y1 + (headerH - 20) / 2;
         g.text(mc.font, "Fikir sahibi", hx + head + p, ty, 0xFF9E9EB8, false);
@@ -147,7 +206,7 @@ public final class ChallengeHud {
 
         int ly = y1 + headerH + 1 + p + 2;
         for (String line : lines) {
-            g.text(mc.font, line, (sw - mc.font.width(line)) / 2, ly, 0xFFFFFFFF, true);
+            g.text(mc.font, line, (sw - mc.font.width(line)) / 2, ly, WHITE, true);
             ly += 12;
         }
 

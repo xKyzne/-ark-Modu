@@ -2,6 +2,8 @@ package com.example.challengeroulette;
 
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.minecraft.core.BlockPos;
@@ -12,6 +14,7 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
@@ -105,6 +108,17 @@ public final class Rules {
         PlayerBlockBreakEvents.AFTER.register((world, player, pos, state, blockEntity) -> {
             if (player instanceof ServerPlayer sp) mining.remove(sp.getUUID());
         });
+
+        // 28 - Atleeth: balta kullanmak yasak (kırma, vurma, soyma)
+        AttackBlockCallback.EVENT.register((player, world, hand, pos, direction) ->
+            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
+                ? InteractionResult.FAIL : InteractionResult.PASS);
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) ->
+            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
+                ? InteractionResult.FAIL : InteractionResult.PASS);
+        UseBlockCallback.EVENT.register((player, world, hand, hitResult) ->
+            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
+                ? InteractionResult.FAIL : InteractionResult.PASS);
     }
 
     private static void damage(MinecraftServer server, ServerPlayer p) {
@@ -196,21 +210,21 @@ public final class Rules {
                 }
     }
 
-    // 4 - Denizhix: yüzeydeki kütükleri sil (oyuncunun çevresindeki chunk'ları döngüyle tarar)
-    private static void sweepLogs(MinecraftServer server) {
+    // 4 - Denizhix (kütükler) ve 18 - Emoli (yapraklar): çevredeki chunk'ları döngüyle tarar
+    private static void sweep(MinecraftServer server, boolean logs, boolean leaves) {
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
             if (!(p.level() instanceof ServerLevel level) || level.dimension() != Level.OVERWORLD) continue;
             int pcx = p.blockPosition().getX() >> 4;
             int pcz = p.blockPosition().getZ() >> 4;
             for (int k = 0; k < PER_TICK; k++) {
                 int[] o = OFFSETS.get((sweepCursor + k) % OFFSETS.size());
-                sweepChunk(level, pcx + o[0], pcz + o[1]);
+                sweepChunk(level, pcx + o[0], pcz + o[1], logs, leaves);
             }
         }
         sweepCursor = (sweepCursor + PER_TICK) % OFFSETS.size();
     }
 
-    private static void sweepChunk(ServerLevel level, int cx, int cz) {
+    private static void sweepChunk(ServerLevel level, int cx, int cz, boolean logs, boolean leaves) {
         if (!level.hasChunk(cx, cz)) return;
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (int dx = 0; dx < 16; dx++) {
@@ -220,9 +234,13 @@ public final class Rules {
                 for (int y = top - 1; y >= Math.max(-64, top - 64); y--) {
                     pos.set(x, y, z);
                     BlockState st = level.getBlockState(pos);
-                    if (st.is(BlockTags.LOGS)) {
+                    boolean isLog = st.is(BlockTags.LOGS);
+                    boolean isLeaf = st.is(BlockTags.LEAVES);
+                    if (isLog && logs) {
                         level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
-                    } else if (st.is(BlockTags.LEAVES) || st.isAir() || st.canBeReplaced()) {
+                    } else if (isLeaf && leaves) {
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+                    } else if (isLog || isLeaf || st.isAir() || st.canBeReplaced()) {
                         continue;
                     } else {
                         break;
@@ -289,7 +307,29 @@ public final class Rules {
             }
         }
 
-        if (ChallengeEngine.isActive(4)) sweepLogs(server);
+        boolean sweepLogs = ChallengeEngine.isActive(4), sweepLeaves = ChallengeEngine.isActive(18);
+        if (sweepLogs || sweepLeaves) sweep(server, sweepLogs, sweepLeaves);
+
+        // 13 - Sagoo: suya girersen saniyede yarım kalp hasar
+        if (ChallengeEngine.isActive(13) && now % 20 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (p.isAlive() && p.isInWater()) damage(server, p);
+            }
+        }
+
+        // 15 - Yuser: boy 3 blok (normal 1.8 blok -> ölçek ~1.67)
+        if (ChallengeEngine.isActive(15) && now % 100 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                ChallengeEngine.run(server, "attribute " + p.getStringUUID() + " minecraft:scale base set 1.67");
+            }
+        }
+
+        // 19 - Mexrt: kalkan kullanılamaz
+        if (ChallengeEngine.isActive(19)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (p.isUsingItem() && p.getUseItem().is(Items.SHIELD)) p.stopUsingItem();
+            }
+        }
         if (ChallengeEngine.isActive(7)) blindness(server, now);
 
         Iterator<Clean> it = cleans.iterator();
