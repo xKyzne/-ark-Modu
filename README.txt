@@ -9,5 +9,5 @@ GITHUB'A YUKLEME:
    build-yml-kopya.txt dosyasinin icerigini yapistir ve commit et.
 4) Actions > son calisma > Artifacts > mod-jar
 
-KOMUTLAR: /challenge start | stop | spin | skip | reset | status | force <1-29> | interval <dk>
+KOMUTLAR: /challenge start | stop | spin | skip | reset | status | force <1-29> | interval <dk> | boy <olcek>
 KAFALAR: src/main/resources/assets/challengeroulette/textures/heads/head_N.png (32x32)

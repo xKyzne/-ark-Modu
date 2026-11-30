@@ -1,6 +1,7 @@
 package com.example.challengeroulette;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -54,6 +55,14 @@ public final class ChallengeCommands {
                     int m = IntegerArgumentType.getInteger(c, "dakika");
                     ChallengeEngine.intervalTicks = m * 60 * 20;
                     return msg(c.getSource(), "Aralik: " + m + " dk");
+                })))
+            .then(Commands.literal("boy").then(Commands.argument("olcek", DoubleArgumentType.doubleArg(0.1, 10))
+                .executes(c -> {
+                    double v = DoubleArgumentType.getDouble(c, "olcek");
+                    ChallengeEngine.heightScale = v;
+                    ChallengeEngine.run(c.getSource().getServer(), "attribute @a minecraft:scale base set " + v);
+                    ChallengeEngine.save(c.getSource().getServer());
+                    return msg(c.getSource(), "Boy ölçeği: " + v);
                 })))
         );
     }

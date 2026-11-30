@@ -23,6 +23,7 @@ public final class ChallengeEngine {
     public static volatile boolean running = false;
     public static volatile int intervalTicks = 15 * 60 * 20;
     public static volatile int tickCounter = 0;
+    public static volatile double heightScale = 1.25;
     public static final List<Integer> remaining = new CopyOnWriteArrayList<>();
     public static final List<Integer> active = new CopyOnWriteArrayList<>();
 
@@ -37,6 +38,7 @@ public final class ChallengeEngine {
         boolean running;
         int interval;
         int counter;
+        double heightScale;
         List<Integer> remaining;
         List<Integer> active;
     }
@@ -45,6 +47,7 @@ public final class ChallengeEngine {
         running = false;
         intervalTicks = 15 * 60 * 20;
         tickCounter = 0;
+        heightScale = 1.25;
         spinTick = -1;
         cardTick = -1;
         Rules.reset();
@@ -143,6 +146,7 @@ public final class ChallengeEngine {
             d.running = running;
             d.interval = intervalTicks;
             d.counter = tickCounter;
+            d.heightScale = heightScale;
             d.remaining = new ArrayList<>(remaining);
             d.active = new ArrayList<>(active);
             if (spinTick >= 0 && !d.active.contains(spinWinner)) d.active.add(spinWinner);
@@ -160,6 +164,7 @@ public final class ChallengeEngine {
             running = d.running;
             if (d.interval > 0) intervalTicks = d.interval;
             tickCounter = d.counter;
+            if (d.heightScale > 0) heightScale = d.heightScale;
             if (d.remaining != null) { remaining.clear(); remaining.addAll(d.remaining); }
             if (d.active != null) { active.clear(); active.addAll(d.active); }
         } catch (Exception ignored) {}
