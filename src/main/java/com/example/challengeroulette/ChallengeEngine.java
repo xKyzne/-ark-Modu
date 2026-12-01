@@ -8,8 +8,11 @@ import net.minecraft.world.level.storage.LevelResource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Sunucu mantığı. Tek oyunculu için: istemci HUD'u bu statik alanları okur. */
@@ -24,6 +27,9 @@ public final class ChallengeEngine {
     public static volatile int intervalTicks = 15 * 60 * 20;
     public static volatile int tickCounter = 0;
     public static volatile double heightScale = 1.25;
+    // Süreli challenge'lar: numara -> kalan tick (12: 5 dk, 20: 5 dk, 22: 10 dk)
+    public static final Map<Integer, Integer> timedLeft = new ConcurrentHashMap<>();
+    private static final Map<Integer, Integer> DURATIONS = Map.of(12, 6000, 20, 6000, 22, 12000);
     public static final List<Integer> remaining = new CopyOnWriteArrayList<>();
     public static final List<Integer> active = new CopyOnWriteArrayList<>();
 
@@ -39,6 +45,7 @@ public final class ChallengeEngine {
         int interval;
         int counter;
         double heightScale;
+        Map<Integer, Integer> timed;
         List<Integer> remaining;
         List<Integer> active;
     }
@@ -48,6 +55,7 @@ public final class ChallengeEngine {
         intervalTicks = 15 * 60 * 20;
         tickCounter = 0;
         heightScale = 1.25;
+        timedLeft.clear();
         spinTick = -1;
         cardTick = -1;
         Rules.reset();
@@ -67,6 +75,7 @@ public final class ChallengeEngine {
             if (cardTick >= CARD_TOTAL) cardTick = -1;
         }
         Rules.tick(server);
+        tickTimed(server);
         if (!running) return;
         int gt = server.getTickCount();
         if (gt % 20 == 0) applyEffects(server);
@@ -108,6 +117,8 @@ public final class ChallengeEngine {
         if (d == null) return;
         remaining.remove(Integer.valueOf(id));
         if (!active.contains(id)) active.add(id);
+        Integer dur = DURATIONS.get(id);
+        if (dur != null) timedLeft.put(id, dur);
         cardId = id;
         cardTick = 0;
         broadcast(server, "Challenge: " + d.title + " | Fikir: " + d.youtuber);
@@ -119,6 +130,22 @@ public final class ChallengeEngine {
             ChallengeDef d = Challenges.get(id);
             if (d == null || d.secondly == null) continue;
             for (ServerPlayer p : server.getPlayerList().getPlayers()) d.secondly.accept(p);
+        }
+    }
+
+    private static void tickTimed(MinecraftServer server) {
+        if (timedLeft.isEmpty()) return;
+        for (Map.Entry<Integer, Integer> e : timedLeft.entrySet()) {
+            int left = e.getValue() - 1;
+            if (left <= 0) {
+                int id = e.getKey();
+                timedLeft.remove(id);
+                active.remove(Integer.valueOf(id));
+                ChallengeDef d = Challenges.get(id);
+                if (d != null) broadcast(server, d.youtuber + " challenge'ının süresi doldu.");
+            } else {
+                e.setValue(left);
+            }
         }
     }
 
@@ -147,6 +174,7 @@ public final class ChallengeEngine {
             d.interval = intervalTicks;
             d.counter = tickCounter;
             d.heightScale = heightScale;
+            d.timed = new HashMap<>(timedLeft);
             d.remaining = new ArrayList<>(remaining);
             d.active = new ArrayList<>(active);
             if (spinTick >= 0 && !d.active.contains(spinWinner)) d.active.add(spinWinner);
@@ -165,6 +193,7 @@ public final class ChallengeEngine {
             if (d.interval > 0) intervalTicks = d.interval;
             tickCounter = d.counter;
             if (d.heightScale > 0) heightScale = d.heightScale;
+            if (d.timed != null) { timedLeft.clear(); timedLeft.putAll(d.timed); }
             if (d.remaining != null) { remaining.clear(); remaining.addAll(d.remaining); }
             if (d.active != null) { active.clear(); active.addAll(d.active); }
         } catch (Exception ignored) {}

@@ -20,11 +20,16 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.entity.ai.Brain;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Fallable;
@@ -32,9 +37,13 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
@@ -57,6 +66,22 @@ public final class Rules {
     private static final Map<UUID, Integer> lastHint = new HashMap<>();
     private static final Set<String> COOKED_EXTRA = Set.of("baked_potato", "bread", "cookie", "pumpkin_pie",
         "mushroom_stew", "rabbit_stew", "beetroot_soup", "suspicious_stew", "dried_kelp");
+    // 26 - Ligox
+    private static final Map<UUID, Integer> mathAnswer = new HashMap<>();
+    private static final Map<UUID, String> mathText = new HashMap<>();
+    private static final Set<UUID> mathAllowed = new HashSet<>();
+    // 27 - ItzRealKagan
+    private static int lavaLayer = 0;
+    // 9 - Wuzi / 11 - Pugo / 14 - DioWind
+    private static final String TAG_MILYO = "cr_milyo", TAG_VERITY = "cr_verity", TAG_SEAT = "cr_seat";
+    private static final String MILYO_NBT = "{profile:\"Milyo0\",Tags:[\"cr_milyo\"],CustomName:\"Milyo\",CustomNameVisible:1b,hide_description:1b,Health:1.0f,attributes:[{id:\"minecraft:max_health\",base:1.0d}]}";
+    private static final String VERITY_NBT = "{profile:\"Verity\",Tags:[\"cr_verity\"],CustomName:\"Verity\",CustomNameVisible:1b,hide_description:1b}";
+    private static boolean milyoBroken = false, verityBroken = false;
+    private static final Map<UUID, Integer> seatUntil = new HashMap<>();
+    private static final Map<UUID, Integer> seatCooldown = new HashMap<>();
+    private static final Map<UUID, double[]> seatBase = new HashMap<>();
+    private static final class DState { int ref = -1; boolean lastUsing; int lastGapples; int maxHp = 20; }
+    private static final Map<UUID, DState> dstates = new HashMap<>();
 
     private static final class Clean {
         final ServerLevel level; final double x, y, z; int ttl;
@@ -91,6 +116,16 @@ public final class Rules {
         lastRandomSpawn = -100;
         damageAcc.clear();
         lastHint.clear();
+        mathAnswer.clear();
+        mathText.clear();
+        mathAllowed.clear();
+        lavaLayer = 0;
+        milyoBroken = false;
+        verityBroken = false;
+        seatUntil.clear();
+        seatCooldown.clear();
+        seatBase.clear();
+        dstates.clear();
         sweepCursor = 0;
     }
 
@@ -129,6 +164,20 @@ public final class Rules {
         UseBlockCallback.EVENT.register((player, world, hand, hitResult) ->
             ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
                 ? InteractionResult.FAIL : InteractionResult.PASS);
+
+        // 26 - Ligox: crafting table'a tıklayınca önce matematik sorusu
+        UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
+            if (world.isClientSide() || !ChallengeEngine.isActive(26)) return InteractionResult.PASS;
+            if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
+            if (!world.getBlockState(hitResult.getBlockPos()).is(Blocks.CRAFTING_TABLE)) return InteractionResult.PASS;
+            if (mathAllowed.remove(sp.getUUID())) return InteractionResult.PASS;
+            MinecraftServer server = world.getServer();
+            if (server == null) return InteractionResult.PASS;
+            String q = mathText.get(sp.getUUID());
+            if (q == null) q = newQuestion(sp.getUUID());
+            ChallengeEngine.broadcast(server, "Crafting table için soru: " + q + "  (cevabı chat'e yaz)");
+            return InteractionResult.FAIL;
+        });
     }
 
     private static void damage(MinecraftServer server, ServerPlayer p) {
@@ -137,6 +186,7 @@ public final class Rules {
 
     // 1 - NexaCore: chat'e yazılan mob yanında doğar
     private static void onChat(String text, ServerPlayer sender) {
+        if (ChallengeEngine.isActive(26) && handleMath(sender, text)) return;
         if (!ChallengeEngine.isActive(1)) return;
         MinecraftServer server = sender.level().getServer();
         if (server == null) return;
@@ -285,13 +335,17 @@ public final class Rules {
     }
 
     // 7 - Xanthus: 15 saniyede bir körlük, süt içersen 30 saniye koruma
-    private static int countMilk(ServerPlayer p) {
+    private static int countItem(ServerPlayer p, Item item) {
         int c = 0;
         for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
             ItemStack st = p.getInventory().getItem(i);
-            if (st.is(Items.MILK_BUCKET)) c += st.getCount();
+            if (st.is(item)) c += st.getCount();
         }
         return c;
+    }
+
+    private static int countMilk(ServerPlayer p) {
+        return countItem(p, Items.MILK_BUCKET);
     }
 
     private static void blindness(MinecraftServer server, int now) {
@@ -310,6 +364,237 @@ public final class Rules {
                     ChallengeEngine.run(server, "effect give " + p.getStringUUID() + " minecraft:blindness " + sec + " 0 true");
                 }
             }
+        }
+    }
+
+    // 26 - Ligox: soru üretme ve cevap kontrolü
+    private static String newQuestion(UUID id) {
+        int kind = RNG.nextInt(3);
+        int a, b, ans;
+        String op;
+        if (kind == 0) {
+            a = 10 + RNG.nextInt(90); b = 10 + RNG.nextInt(90); ans = a + b; op = "+";
+        } else if (kind == 1) {
+            a = 50 + RNG.nextInt(50); b = 10 + RNG.nextInt(40); ans = a - b; op = "-";
+        } else {
+            a = 3 + RNG.nextInt(10); b = 3 + RNG.nextInt(10); ans = a * b; op = "x";
+        }
+        String text = a + " " + op + " " + b + " = ?";
+        mathAnswer.put(id, ans);
+        mathText.put(id, text);
+        return text;
+    }
+
+    private static boolean handleMath(ServerPlayer sender, String text) {
+        Integer ans = mathAnswer.get(sender.getUUID());
+        if (ans == null) return false;
+        int val;
+        try {
+            val = Integer.parseInt(text.trim());
+        } catch (NumberFormatException e) {
+            return false;
+        }
+        MinecraftServer server = sender.level().getServer();
+        if (server == null) return true;
+        UUID id = sender.getUUID();
+        if (val == ans) {
+            mathAnswer.remove(id);
+            mathText.remove(id);
+            mathAllowed.add(id);
+            server.execute(() -> ChallengeEngine.broadcast(server, "Doğru! Şimdi crafting table'a tekrar tıkla."));
+        } else {
+            server.execute(() -> ChallengeEngine.broadcast(server, "Yanlış! Yeni soru: " + newQuestion(id)));
+        }
+        return true;
+    }
+
+    // 16 - Fotrix: baktığın çimenli topraklar (çimen blokları) yok olur
+    private static void lookGrass(ServerPlayer p) {
+        if (!(p.level() instanceof ServerLevel level)) return;
+        Vec3 eye = p.getEyePosition();
+        Vec3 end = eye.add(p.getViewVector(1.0f).scale(40.0));
+        BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, p));
+        if (hit.getType() == HitResult.Type.MISS) return;
+        BlockPos pos = hit.getBlockPos();
+        BlockState st = level.getBlockState(pos);
+        if (st.is(Blocks.GRASS_BLOCK)) {
+            level.setBlock(pos, Blocks.AIR.defaultBlockState(), 3);
+        }
+    }
+
+    // 27 - ItzRealKagan: oyuncunun çevresindeki lavlar silinir (her tick bir yatay katman taranır)
+    private static void lavaSweep(MinecraftServer server) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (!(p.level() instanceof ServerLevel level)) continue;
+            int px = p.blockPosition().getX(), pz = p.blockPosition().getZ();
+            int y = p.blockPosition().getY() - 32 + (lavaLayer % 65);
+            BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+            for (int x = px - 24; x <= px + 24; x++) {
+                for (int z = pz - 24; z <= pz + 24; z++) {
+                    if (!level.hasChunk(x >> 4, z >> 4)) continue;
+                    pos.set(x, y, z);
+                    if (level.getBlockState(pos).is(Blocks.LAVA)) {
+                        level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+                    }
+                }
+            }
+        }
+        lavaLayer++;
+    }
+
+    // Mannequin / canlıyı oyuncuya doğru yürüt (basit takip: zıplama dahil, yol bulma yok)
+    private static void steer(LivingEntity e, ServerPlayer p, double speed, double stopDist, boolean away) {
+        double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 0.001) return;
+        float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+        e.setYRot(yaw);
+        e.setYHeadRot(yaw);
+        e.setYBodyRot(yaw);
+        Vec3 v = e.getDeltaMovement();
+        if (away) {
+            double vy = (e.horizontalCollision && e.onGround()) ? 0.42 : v.y;
+            e.setDeltaMovement(-dx / dist * speed, vy, -dz / dist * speed);
+        } else if (dist > stopDist) {
+            double vy = (e.horizontalCollision && e.onGround()) ? 0.42 : v.y;
+            e.setDeltaMovement(dx / dist * speed, vy, dz / dist * speed);
+        }
+    }
+
+    // 9 - Wuzi: koyunlar Milyo (Milyo0 skinli mannequin) olur, oyuncuyu kovalar
+    private static void convertSheep(MinecraftServer server, ServerPlayer p) {
+        if (milyoBroken || !(p.level() instanceof ServerLevel level)) return;
+        for (Mob sheep : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(64.0), m -> m.getType() == EntityType.SHEEP)) {
+            ChallengeEngine.run(server, "execute at " + sheep.getStringUUID() + " run summon minecraft:mannequin ~ ~ ~ " + MILYO_NBT);
+            List<LivingEntity> made = level.getEntitiesOfClass(LivingEntity.class, sheep.getBoundingBox().inflate(1.5),
+                e -> e.getTags().contains(TAG_MILYO));
+            if (made.isEmpty()) {
+                milyoBroken = true;
+                ChallengeEngine.broadcast(server, "Milyo oluşturulamadı (mannequin komutu çalışmadı).");
+                return;
+            }
+            sheep.discard();
+        }
+    }
+
+    private static void milyoTick(MinecraftServer server, ServerPlayer p, int now) {
+        if (!(p.level() instanceof ServerLevel level)) return;
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0), x -> x.getTags().contains(TAG_MILYO))) {
+            steer(e, p, 0.30, 0.8, false);
+            if (e.distanceTo(p) < 1.7 && !p.isPassenger() && !seatUntil.containsKey(p.getUUID())
+                && now >= seatCooldown.getOrDefault(p.getUUID(), 0)) {
+                startSeat(server, p, now);
+            }
+        }
+        seatTick(server, p, now);
+    }
+
+    // Oyuncu görünmez bir koltuğa oturtulur ve 10 saniye boyunca piston gibi ileri geri sarsılır
+    private static void startSeat(MinecraftServer server, ServerPlayer p, int now) {
+        seatUntil.put(p.getUUID(), now + 200);
+        seatCooldown.put(p.getUUID(), now + 800);
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID()
+            + " run summon minecraft:armor_stand ~ ~ ~ {Tags:[\"cr_seat\"],Invisible:1b,NoGravity:1b,Invulnerable:1b,Silent:1b}");
+        ChallengeEngine.broadcast(server, "Milyo seni makineye oturttu!");
+    }
+
+    private static void seatTick(MinecraftServer server, ServerPlayer p, int now) {
+        UUID id = p.getUUID();
+        Integer until = seatUntil.get(id);
+        if (until == null || !(p.level() instanceof ServerLevel level)) return;
+        List<LivingEntity> stands = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(8.0),
+            e -> e.getTags().contains(TAG_SEAT));
+        if (now >= until || !p.isAlive()) {
+            for (LivingEntity s : stands) s.discard();
+            seatUntil.remove(id);
+            seatBase.remove(id);
+            return;
+        }
+        if (stands.isEmpty()) return;
+        LivingEntity stand = stands.get(0);
+        double[] base = seatBase.get(id);
+        if (base == null) {
+            base = new double[]{stand.getX(), stand.getY(), stand.getZ()};
+            seatBase.put(id, base);
+        }
+        if (!p.isPassenger() && now % 5 == 0) {
+            ChallengeEngine.run(server, "ride " + p.getStringUUID() + " mount " + stand.getStringUUID());
+        }
+        boolean out = (now / 2) % 2 == 0;
+        stand.setPos(base[0] + (out ? 0.7 : 0.0), base[1], base[2]);
+        if (now % 4 == 0) {
+            ChallengeEngine.run(server, "execute at " + p.getStringUUID()
+                + " run playsound minecraft:block.piston." + (out ? "extend" : "contract") + " block @a ~ ~ ~ 1 1");
+        }
+    }
+
+    // 11 - Pugo: Verity (mannequin) etrafta gezer, oyuncuyu belli uzaklıktan izler, saldırmaz
+    private static void verityTick(MinecraftServer server, ServerPlayer p, int now) {
+        if (!(p.level() instanceof ServerLevel level)) return;
+        List<LivingEntity> vs = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
+            e -> e.getTags().contains(TAG_VERITY));
+        for (LivingEntity e : vs) {
+            double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
+            double dist = Math.sqrt(dx * dx + dz * dz);
+            if (dist < 6.0) steer(e, p, 0.20, 0.0, true);
+            else steer(e, p, 0.22, 10.0, false);
+        }
+        if (!verityBroken && vs.size() < 5 && now % 20 == 0) {
+            double ang = RNG.nextDouble() * Math.PI * 2, rad = 24 + RNG.nextDouble() * 8;
+            int x = (int) Math.floor(p.getX() + Math.cos(ang) * rad);
+            int z = (int) Math.floor(p.getZ() + Math.sin(ang) * rad);
+            if (!level.hasChunk(x >> 4, z >> 4)) return;
+            int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+            ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run summon minecraft:mannequin "
+                + (x + 0.5) + " " + y + " " + (z + 0.5) + " " + VERITY_NBT);
+            int after = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
+                e -> e.getTags().contains(TAG_VERITY)).size();
+            if (after <= vs.size()) {
+                verityBroken = true;
+                ChallengeEngine.broadcast(server, "Verity oluşturulamadı (mannequin komutu çalışmadı).");
+            }
+        }
+    }
+
+    // 14 - DioWind: açlık 10'dan 7'ye (3 çubuk) düşünce yarım kalp (1 can) azalır; altın elma 5 kalp geri verir
+    private static void hunger(MinecraftServer server, ServerPlayer p, int now) {
+        DState s = dstates.computeIfAbsent(p.getUUID(), k -> new DState());
+        int food = p.getFoodData().getFoodLevel();
+        boolean changed = false;
+        if (s.ref < 0 || food > s.ref) {
+            s.ref = food;
+        } else if (s.ref - food >= 6) {
+            s.ref = food;
+            if (s.maxHp > 2) { s.maxHp -= 1; changed = true; }
+        }
+        boolean using = p.isUsingItem() && (p.getUseItem().is(Items.GOLDEN_APPLE) || p.getUseItem().is(Items.ENCHANTED_GOLDEN_APPLE));
+        int count = countItem(p, Items.GOLDEN_APPLE) + countItem(p, Items.ENCHANTED_GOLDEN_APPLE);
+        if (s.lastUsing && !using && count < s.lastGapples) {
+            s.maxHp = Math.min(20, s.maxHp + 10);
+            changed = true;
+        }
+        s.lastUsing = using;
+        s.lastGapples = count;
+        if (changed || now % 100 == 0) {
+            ChallengeEngine.run(server, "attribute " + p.getStringUUID() + " minecraft:max_health base set " + s.maxHp);
+        }
+    }
+
+    // 22 - LucaFlaat_: düşman ve nötr moblar oyuncuyu hedef alır
+    private static void angerMobs(ServerPlayer p) {
+        if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
+        for (Mob m : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0))) {
+            if (m instanceof Enemy || m instanceof NeutralMob) m.setTarget(p);
+        }
+    }
+
+    // 17 - KöfteQ: altın zırh giysen de piglinler saldırır
+    private static void angerPiglins(ServerPlayer p) {
+        if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
+        for (Mob pg : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0), m -> m.getType() == EntityType.PIGLIN)) {
+            Brain<?> brain = pg.getBrain();
+            brain.setMemory(MemoryModuleType.ATTACK_TARGET, p);
+            brain.setMemoryWithExpiry(MemoryModuleType.ANGRY_AT, p.getUUID(), 600L);
         }
     }
 
@@ -408,6 +693,42 @@ public final class Rules {
             }
         }
         if (ChallengeEngine.isActive(7)) blindness(server, now);
+
+        // 9 - Wuzi (Milyo koyunları)
+        if (ChallengeEngine.isActive(9)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (now % 20 == 0) convertSheep(server, p);
+                milyoTick(server, p, now);
+            }
+        }
+
+        // 11 - Pugo (Verity)
+        if (ChallengeEngine.isActive(11)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) verityTick(server, p, now);
+        }
+
+        // 14 - DioWind
+        if (ChallengeEngine.isActive(14) && now % 5 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) hunger(server, p, now);
+        }
+
+        // 22 - LucaFlaat_
+        if (ChallengeEngine.isActive(22) && now % 20 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) angerMobs(p);
+        }
+
+        // 17 - KöfteQ
+        if (ChallengeEngine.isActive(17) && now % 5 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) angerPiglins(p);
+        }
+
+        // 16 - Fotrix
+        if (ChallengeEngine.isActive(16) && now % 2 == 0) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) lookGrass(p);
+        }
+
+        // 27 - ItzRealKagan
+        if (ChallengeEngine.isActive(27)) lavaSweep(server);
 
         // 29 - Leah: yerçekimi bloklarına dokunma
         if (ChallengeEngine.isActive(29) && now % 20 == 0) {
