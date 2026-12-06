@@ -61,7 +61,9 @@ public final class ChallengeEngine {
         Rules.reset();
         active.clear();
         remaining.clear();
-        for (int i = 1; i <= Challenges.COUNT; i++) remaining.add(i);
+        for (int i = 1; i <= Challenges.COUNT; i++) {
+            if (i != 20) remaining.add(i); // 20 (kontroller ters) henüz yapılmadı
+        }
     }
 
     public static void start() {

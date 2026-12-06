@@ -73,9 +73,9 @@ public final class Rules {
     // 27 - ItzRealKagan
     private static int lavaLayer = 0;
     // 9 - Wuzi / 11 - Pugo / 14 - DioWind
-    private static final String TAG_MILYO = "cr_milyo", TAG_VERITY = "cr_verity", TAG_SEAT = "cr_seat";
-    private static final String MILYO_NBT = "{profile:\"Milyo0\",Tags:[\"cr_milyo\"],CustomName:\"Milyo\",CustomNameVisible:1b,hide_description:1b,Health:1.0f,attributes:[{id:\"minecraft:max_health\",base:1.0d}]}";
-    private static final String VERITY_NBT = "{profile:\"Verity\",Tags:[\"cr_verity\"],CustomName:\"Verity\",CustomNameVisible:1b,hide_description:1b}";
+    private static final String NAME_MILYO = "Milyo", NAME_VERITY = "Verity", NAME_SEAT = "cr_seat";
+    private static final String MILYO_NBT = "{profile:\"Milyo0\",CustomName:\"Milyo\",CustomNameVisible:1b,hide_description:1b,Health:1.0f,attributes:[{id:\"minecraft:max_health\",base:1.0d}]}";
+    private static final String VERITY_NBT = "{profile:\"Verity\",CustomName:\"Verity\",CustomNameVisible:1b,hide_description:1b}";
     private static boolean milyoBroken = false, verityBroken = false;
     private static final Map<UUID, Integer> seatUntil = new HashMap<>();
     private static final Map<UUID, Integer> seatCooldown = new HashMap<>();
@@ -442,6 +442,14 @@ public final class Rules {
         lavaLayer++;
     }
 
+    private static boolean isType(net.minecraft.world.entity.Entity e, String path) {
+        return BuiltInRegistries.ENTITY_TYPE.getKey(e.getType()).getPath().equals(path);
+    }
+
+    private static boolean named(LivingEntity e, String name) {
+        return !(e instanceof ServerPlayer) && e.getName().getString().equals(name);
+    }
+
     // Mannequin / canlıyı oyuncuya doğru yürüt (basit takip: zıplama dahil, yol bulma yok)
     private static void steer(LivingEntity e, ServerPlayer p, double speed, double stopDist, boolean away) {
         double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
@@ -464,10 +472,10 @@ public final class Rules {
     // 9 - Wuzi: koyunlar Milyo (Milyo0 skinli mannequin) olur, oyuncuyu kovalar
     private static void convertSheep(MinecraftServer server, ServerPlayer p) {
         if (milyoBroken || !(p.level() instanceof ServerLevel level)) return;
-        for (Mob sheep : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(64.0), m -> m.getType() == EntityType.SHEEP)) {
+        for (Mob sheep : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(64.0), m -> isType(m, "sheep"))) {
             ChallengeEngine.run(server, "execute at " + sheep.getStringUUID() + " run summon minecraft:mannequin ~ ~ ~ " + MILYO_NBT);
             List<LivingEntity> made = level.getEntitiesOfClass(LivingEntity.class, sheep.getBoundingBox().inflate(1.5),
-                e -> e.getTags().contains(TAG_MILYO));
+                e -> named(e, NAME_MILYO));
             if (made.isEmpty()) {
                 milyoBroken = true;
                 ChallengeEngine.broadcast(server, "Milyo oluşturulamadı (mannequin komutu çalışmadı).");
@@ -479,7 +487,7 @@ public final class Rules {
 
     private static void milyoTick(MinecraftServer server, ServerPlayer p, int now) {
         if (!(p.level() instanceof ServerLevel level)) return;
-        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0), x -> x.getTags().contains(TAG_MILYO))) {
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0), x -> named(x, NAME_MILYO))) {
             steer(e, p, 0.30, 0.8, false);
             if (e.distanceTo(p) < 1.7 && !p.isPassenger() && !seatUntil.containsKey(p.getUUID())
                 && now >= seatCooldown.getOrDefault(p.getUUID(), 0)) {
@@ -494,7 +502,7 @@ public final class Rules {
         seatUntil.put(p.getUUID(), now + 200);
         seatCooldown.put(p.getUUID(), now + 800);
         ChallengeEngine.run(server, "execute at " + p.getStringUUID()
-            + " run summon minecraft:armor_stand ~ ~ ~ {Tags:[\"cr_seat\"],Invisible:1b,NoGravity:1b,Invulnerable:1b,Silent:1b}");
+            + " run summon minecraft:armor_stand ~ ~ ~ {CustomName:\"cr_seat\",Invisible:1b,NoGravity:1b,Invulnerable:1b,Silent:1b}");
         ChallengeEngine.broadcast(server, "Milyo seni makineye oturttu!");
     }
 
@@ -503,7 +511,7 @@ public final class Rules {
         Integer until = seatUntil.get(id);
         if (until == null || !(p.level() instanceof ServerLevel level)) return;
         List<LivingEntity> stands = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(8.0),
-            e -> e.getTags().contains(TAG_SEAT));
+            e -> named(e, NAME_SEAT));
         if (now >= until || !p.isAlive()) {
             for (LivingEntity s : stands) s.discard();
             seatUntil.remove(id);
@@ -532,7 +540,7 @@ public final class Rules {
     private static void verityTick(MinecraftServer server, ServerPlayer p, int now) {
         if (!(p.level() instanceof ServerLevel level)) return;
         List<LivingEntity> vs = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
-            e -> e.getTags().contains(TAG_VERITY));
+            e -> named(e, NAME_VERITY));
         for (LivingEntity e : vs) {
             double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
             double dist = Math.sqrt(dx * dx + dz * dz);
@@ -548,7 +556,7 @@ public final class Rules {
             ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run summon minecraft:mannequin "
                 + (x + 0.5) + " " + y + " " + (z + 0.5) + " " + VERITY_NBT);
             int after = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
-                e -> e.getTags().contains(TAG_VERITY)).size();
+                e -> named(e, NAME_VERITY)).size();
             if (after <= vs.size()) {
                 verityBroken = true;
                 ChallengeEngine.broadcast(server, "Verity oluşturulamadı (mannequin komutu çalışmadı).");
@@ -591,7 +599,7 @@ public final class Rules {
     // 17 - KöfteQ: altın zırh giysen de piglinler saldırır
     private static void angerPiglins(ServerPlayer p) {
         if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
-        for (Mob pg : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0), m -> m.getType() == EntityType.PIGLIN)) {
+        for (Mob pg : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0), m -> isType(m, "piglin"))) {
             Brain<?> brain = pg.getBrain();
             brain.setMemory(MemoryModuleType.ATTACK_TARGET, p);
             brain.setMemoryWithExpiry(MemoryModuleType.ANGRY_AT, p.getUUID(), 600L);

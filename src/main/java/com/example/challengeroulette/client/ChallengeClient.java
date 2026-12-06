@@ -19,8 +19,8 @@ public class ChallengeClient implements ClientModInitializer {
         // 12 - Kabak: envanter kapalı (sadece hotbar)
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             if (ChallengeEngine.isActive(12)
-                && (client.screen instanceof InventoryScreen || client.screen instanceof CreativeModeInventoryScreen)) {
-                client.setScreen(null);
+                && (client.gui.screen() instanceof InventoryScreen || client.gui.screen() instanceof CreativeModeInventoryScreen)) {
+                client.gui.setScreen(null);
             }
         });
     }
