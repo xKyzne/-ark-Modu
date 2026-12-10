@@ -72,10 +72,14 @@ public final class Rules {
     private static final Set<UUID> mathAllowed = new HashSet<>();
     // 27 - ItzRealKagan
     private static int lavaLayer = 0;
+    private static final Set<String> lavaDone = new HashSet<>();
+    private static final Map<UUID, Integer> transforming = new HashMap<>();
     // 9 - Wuzi / 11 - Pugo / 14 - DioWind
     private static final String NAME_MILYO = "Milyo", NAME_VERITY = "Verity", NAME_SEAT = "cr_seat";
     private static final String MILYO_NBT = "{profile:\"Milyo0\",CustomName:\"Milyo\",CustomNameVisible:1b,hide_description:1b,Health:1.0f,attributes:[{id:\"minecraft:max_health\",base:1.0d}]}";
     private static final String VERITY_NBT = "{profile:\"Verity\",CustomName:\"Verity\",CustomNameVisible:1b,hide_description:1b}";
+    private static final String NAME_VERITY_ALT = "Verity "; // sondaki boşluk: alternatif skinli Verity
+    private static final String MILYO_TEX = MILYO_NBT.replace("profile:\"Milyo0\"", "profile:{texture:\"challengeroulette:entity/milyo\"}");
     private static boolean milyoBroken = false, verityBroken = false;
     private static final Map<UUID, Integer> seatUntil = new HashMap<>();
     private static final Map<UUID, Integer> seatCooldown = new HashMap<>();
@@ -126,6 +130,8 @@ public final class Rules {
         seatCooldown.clear();
         seatBase.clear();
         dstates.clear();
+        lavaDone.clear();
+        transforming.clear();
         sweepCursor = 0;
     }
 
@@ -422,10 +428,36 @@ public final class Rules {
         }
     }
 
+    // 27 - ItzRealKagan: yüklü her chunk bir kez baştan sona taranır (tick başına en fazla 1 chunk)
+    private static void lavaChunks(ServerPlayer p) {
+        if (!(p.level() instanceof ServerLevel level)) return;
+        int pcx = p.blockPosition().getX() >> 4, pcz = p.blockPosition().getZ() >> 4;
+        String dim = level.dimension().toString();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int[] o : OFFSETS) {
+            int cx = pcx + o[0], cz = pcz + o[1];
+            String key = dim + ":" + cx + ":" + cz;
+            if (lavaDone.contains(key) || !level.hasChunk(cx, cz)) continue;
+            for (int dx = 0; dx < 16; dx++) {
+                for (int dz = 0; dz < 16; dz++) {
+                    for (int y = -64; y < 128; y++) {
+                        pos.set((cx << 4) + dx, y, (cz << 4) + dz);
+                        if (level.getBlockState(pos).is(Blocks.LAVA)) {
+                            level.setBlock(pos, Blocks.AIR.defaultBlockState(), 2);
+                        }
+                    }
+                }
+            }
+            lavaDone.add(key);
+            return;
+        }
+    }
+
     // 27 - ItzRealKagan: oyuncunun çevresindeki lavlar silinir (her tick bir yatay katman taranır)
     private static void lavaSweep(MinecraftServer server) {
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
             if (!(p.level() instanceof ServerLevel level)) continue;
+            lavaChunks(p);
             int px = p.blockPosition().getX(), pz = p.blockPosition().getZ();
             int y = p.blockPosition().getY() - 32 + (lavaLayer % 65);
             BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
@@ -440,6 +472,36 @@ public final class Rules {
             }
         }
         lavaLayer++;
+    }
+
+    private static boolean isVerity(LivingEntity e) {
+        return !(e instanceof ServerPlayer) && e.getName().getString().trim().equals(NAME_VERITY);
+    }
+
+    private static String verityTex(boolean alt) {
+        String name = alt ? NAME_VERITY_ALT : NAME_VERITY;
+        return "{profile:{texture:\"challengeroulette:entity/" + (alt ? "verity_alt" : "verity")
+            + "\"},CustomName:\"" + name + "\",CustomNameVisible:1b,hide_description:1b}";
+    }
+
+    private static String verityName(boolean alt) {
+        String name = alt ? NAME_VERITY_ALT : NAME_VERITY;
+        return "{profile:\"Verity\",CustomName:\"" + name + "\",CustomNameVisible:1b,hide_description:1b}";
+    }
+
+    private static int countNamed(ServerLevel level, AABB box, String name) {
+        return level.getEntitiesOfClass(LivingEntity.class, box, e -> named(e, name)).size();
+    }
+
+    // Önce skin dosyasıyla, olmazsa oyuncu adıyla mannequin doğurur
+    private static boolean tryMannequin(MinecraftServer server, ServerLevel level, String execAt, String coords,
+                                        String nbtTex, String nbtName, String expect, AABB box) {
+        int before = countNamed(level, box, expect);
+        String base = "execute at " + execAt + " run summon minecraft:mannequin " + coords + " ";
+        ChallengeEngine.run(server, base + nbtTex);
+        if (countNamed(level, box, expect) > before) return true;
+        ChallengeEngine.run(server, base + nbtName);
+        return countNamed(level, box, expect) > before;
     }
 
     private static boolean isType(net.minecraft.world.entity.Entity e, String path) {
@@ -469,19 +531,32 @@ public final class Rules {
         }
     }
 
-    // 9 - Wuzi: koyunlar Milyo (Milyo0 skinli mannequin) olur, oyuncuyu kovalar
-    private static void convertSheep(MinecraftServer server, ServerPlayer p) {
+    // 9 - Wuzi: oyuncuya 10 blok yaklaşan koyun 1.5 saniye partikül çıkarır, sonra Milyo olur
+    private static void convertSheep(MinecraftServer server, ServerPlayer p, int now) {
         if (milyoBroken || !(p.level() instanceof ServerLevel level)) return;
-        for (Mob sheep : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(64.0), m -> isType(m, "sheep"))) {
-            ChallengeEngine.run(server, "execute at " + sheep.getStringUUID() + " run summon minecraft:mannequin ~ ~ ~ " + MILYO_NBT);
-            List<LivingEntity> made = level.getEntitiesOfClass(LivingEntity.class, sheep.getBoundingBox().inflate(1.5),
-                e -> named(e, NAME_MILYO));
-            if (made.isEmpty()) {
-                milyoBroken = true;
-                ChallengeEngine.broadcast(server, "Milyo oluşturulamadı (mannequin komutu çalışmadı).");
-                return;
+        for (Mob sheep : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(10.0), m -> isType(m, "sheep"))) {
+            UUID sid = sheep.getUUID();
+            Integer start = transforming.get(sid);
+            if (start == null) {
+                transforming.put(sid, now);
+                continue;
             }
-            sheep.discard();
+            String su = sheep.getStringUUID();
+            if (now % 2 == 0) {
+                ChallengeEngine.run(server, "execute at " + su + " run particle minecraft:poof ~ ~0.8 ~ 0.3 0.5 0.3 0.05 12 force");
+            }
+            if (now - start >= 30) {
+                transforming.remove(sid);
+                boolean made = tryMannequin(server, level, su, "~ ~ ~", MILYO_TEX, MILYO_NBT, NAME_MILYO,
+                    sheep.getBoundingBox().inflate(1.5));
+                if (!made) {
+                    milyoBroken = true;
+                    ChallengeEngine.broadcast(server, "Milyo oluşturulamadı (mannequin komutu çalışmadı).");
+                    return;
+                }
+                ChallengeEngine.run(server, "execute at " + su + " run particle minecraft:cloud ~ ~1 ~ 0.4 0.6 0.4 0.1 30 force");
+                sheep.discard();
+            }
         }
     }
 
@@ -536,28 +611,31 @@ public final class Rules {
         }
     }
 
-    // 11 - Pugo: Verity (mannequin) etrafta gezer, oyuncuyu belli uzaklıktan izler, saldırmaz
+    // 11 - Pugo: Verity (mannequin) oyuncunun 2 blok yakınında takip eder, saldırmaz.
+    // Uzaklaşırsa ışınlanır; oyuncu başka boyuta geçince yeni Verity'ler yanında doğar.
     private static void verityTick(MinecraftServer server, ServerPlayer p, int now) {
         if (!(p.level() instanceof ServerLevel level)) return;
-        List<LivingEntity> vs = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
-            e -> named(e, NAME_VERITY));
+        List<LivingEntity> vs = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0),
+            e -> isVerity(e));
         for (LivingEntity e : vs) {
             double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
             double dist = Math.sqrt(dx * dx + dz * dz);
-            if (dist < 6.0) steer(e, p, 0.20, 0.0, true);
-            else steer(e, p, 0.22, 10.0, false);
+            if (dist > 14.0 || Math.abs(p.getY() - e.getY()) > 8.0) {
+                e.setPos(p.getX() + RNG.nextDouble() * 3 - 1.5, p.getY(), p.getZ() + RNG.nextDouble() * 3 - 1.5);
+            } else if (dist < 1.2) {
+                steer(e, p, 0.15, 0.0, true);
+            } else {
+                steer(e, p, 0.28, 2.0, false);
+            }
         }
-        if (!verityBroken && vs.size() < 5 && now % 20 == 0) {
-            double ang = RNG.nextDouble() * Math.PI * 2, rad = 24 + RNG.nextDouble() * 8;
-            int x = (int) Math.floor(p.getX() + Math.cos(ang) * rad);
-            int z = (int) Math.floor(p.getZ() + Math.sin(ang) * rad);
-            if (!level.hasChunk(x >> 4, z >> 4)) return;
-            int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
-            ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run summon minecraft:mannequin "
-                + (x + 0.5) + " " + y + " " + (z + 0.5) + " " + VERITY_NBT);
-            int after = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(64.0),
-                e -> named(e, NAME_VERITY)).size();
-            if (after <= vs.size()) {
+        if (!verityBroken && vs.size() < 5 && now % 4 == 0) {
+            double ox = (RNG.nextDouble() * 2 - 1) * 3, oz = (RNG.nextDouble() * 2 - 1) * 3;
+            if (Math.abs(ox) < 1.5) ox = ox < 0 ? -1.5 : 1.5;
+            boolean alt = vs.size() >= 4 && vs.stream().noneMatch(e -> e.getName().getString().equals(NAME_VERITY_ALT));
+            String coords = String.format(Locale.ROOT, "~%.1f ~ ~%.1f", ox, oz);
+            boolean okSpawn = tryMannequin(server, level, p.getStringUUID(), coords, verityTex(alt), verityName(alt),
+                alt ? NAME_VERITY_ALT : NAME_VERITY, p.getBoundingBox().inflate(48.0));
+            if (!okSpawn) {
                 verityBroken = true;
                 ChallengeEngine.broadcast(server, "Verity oluşturulamadı (mannequin komutu çalışmadı).");
             }
@@ -593,6 +671,18 @@ public final class Rules {
         if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
         for (Mob m : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0))) {
             if (m instanceof Enemy || m instanceof NeutralMob) m.setTarget(p);
+        }
+    }
+
+    // 22 - LucaFlaat_: normal (pasif) moblar da zombi hızında koşup vurur
+    private static void chasePassives(MinecraftServer server, ServerPlayer p, int now) {
+        if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
+        for (Mob m : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24.0))) {
+            if (m instanceof Enemy || m instanceof NeutralMob) continue;
+            steer(m, p, 0.23, 1.0, false);
+            if (m.distanceTo(p) < 1.6 && (now + m.getId()) % 20 == 0) {
+                ChallengeEngine.run(server, "damage " + p.getStringUUID() + " 3 minecraft:generic");
+            }
         }
     }
 
@@ -650,6 +740,7 @@ public final class Rules {
     // Her tick
     public static void tick(MinecraftServer server) {
         int now = server.getTickCount();
+        if (ChallengeEngine.active.isEmpty() && cleans.isEmpty()) return;
 
         if (ChallengeEngine.isActive(6)) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
@@ -705,7 +796,7 @@ public final class Rules {
         // 9 - Wuzi (Milyo koyunları)
         if (ChallengeEngine.isActive(9)) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                if (now % 20 == 0) convertSheep(server, p);
+                convertSheep(server, p, now);
                 milyoTick(server, p, now);
             }
         }
@@ -721,8 +812,11 @@ public final class Rules {
         }
 
         // 22 - LucaFlaat_
-        if (ChallengeEngine.isActive(22) && now % 20 == 0) {
-            for (ServerPlayer p : server.getPlayerList().getPlayers()) angerMobs(p);
+        if (ChallengeEngine.isActive(22)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                if (now % 20 == 0) angerMobs(p);
+                chasePassives(server, p, now);
+            }
         }
 
         // 17 - KöfteQ

@@ -100,7 +100,14 @@ public final class ChallengeHud {
         if (seed != cachedSeed) {
             Random r = new Random(seed);
             strip = new int[STRIP_LEN];
-            for (int i = 0; i < STRIP_LEN; i++) strip[i] = pool[r.nextInt(pool.length)];
+            List<Integer> bag = new ArrayList<>();
+            for (int i = 0; i < STRIP_LEN; i++) {
+                if (bag.isEmpty()) {
+                    for (int id : pool) bag.add(id);
+                    java.util.Collections.shuffle(bag, r);
+                }
+                strip[i] = bag.remove(bag.size() - 1);
+            }
             strip[WIN_INDEX] = winner;
             cachedSeed = seed;
         }
