@@ -9,6 +9,7 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 
 public final class ChallengeHud {
@@ -61,35 +62,40 @@ public final class ChallengeHud {
         info(g, mc, sw);
     }
 
-    // Sağ üst: kaç challenge açık, sıradakine ne kadar var
+    // Üst orta: kaç challenge açık, sıradakine ne kadar var + süreli challenge'ların geri sayımı
     private static void info(GuiGraphicsExtractor g, Minecraft mc, int sw) {
         int open = ChallengeEngine.active.size();
-        int key;
         String b;
         if (ChallengeEngine.spinTick >= 0) {
-            key = -1;
             b = "Çevriliyor...";
         } else if (!ChallengeEngine.running) {
-            key = -3;
             b = "Durdu";
         } else {
             int left = Math.max(0, (ChallengeEngine.intervalTicks - ChallengeEngine.tickCounter) / 20);
-            key = left;
             b = "Sıradaki: " + (left / 60) + ":" + String.format("%02d", left % 60);
         }
-        if (open != infoOpen || key != infoKey) {
-            infoOpen = open;
-            infoKey = key;
-            infoA = "Açık: " + open;
-            infoB = b;
-            infoWa = mc.font.width(infoA);
-            infoWb = mc.font.width(infoB);
+        List<String> lines = new ArrayList<>();
+        lines.add("Açık: " + open + "   |   " + b);
+        for (Map.Entry<Integer, Integer> e : ChallengeEngine.timedLeft.entrySet()) {
+            ChallengeDef d = Challenges.get(e.getKey());
+            if (d == null) continue;
+            int sec = Math.max(0, e.getValue() / 20);
+            lines.add(d.youtuber + "  " + (sec / 60) + ":" + String.format("%02d", sec % 60));
         }
-        int w = Math.max(infoWa, infoWb);
-        int x2 = sw - 4, x1 = x2 - w - 10, y = 4;
-        g.fill(x1, y, x2, y + 26, 0x88000000);
-        g.text(mc.font, infoA, x2 - 5 - infoWa, y + 4, WHITE, true);
-        g.text(mc.font, infoB, x2 - 5 - infoWb, y + 14, 0xFFBBBBBB, false);
+        int w = 0;
+        for (String l : lines) w = Math.max(w, mc.font.width(l));
+        int x1 = (sw - w) / 2 - 6, x2 = x1 + w + 12, y = 2;
+        int bottom = y + 6 + lines.size() * 11;
+        g.fill(x1, y, x2, bottom, 0x88000000);
+        for (int i = 0; i < lines.size(); i++) {
+            String l = lines.get(i);
+            g.text(mc.font, l, (sw - mc.font.width(l)) / 2, y + 4 + i * 11, i == 0 ? WHITE : 0xFFFFD54F, true);
+        }
+        String err = ChallengeClient.swapError;
+        if (err != null) {
+            String t = "Tuş hatası: " + (err.length() > 70 ? err.substring(0, 70) : err);
+            g.text(mc.font, t, (sw - mc.font.width(t)) / 2, bottom + 2, 0xFFFF5555, true);
+        }
     }
 
     private static void spin(GuiGraphicsExtractor g, Minecraft mc, float partial, int sw, int sh, float u, int st) {
@@ -194,7 +200,7 @@ public final class ChallengeHud {
         int bodyH = lines.size() * 12 + 2 * p + 4;
         int cardH = headerH + 1 + bodyH + 3;
         int x1 = (sw - cardW) / 2;
-        int targetY = Math.round(sh * 0.05f);
+        int targetY = Math.round(sh * 0.05f) + 30;
         float slide = (1f - in) + out;
         int y1 = Math.round(targetY - slide * (targetY + cardH + 12));
         int x2 = x1 + cardW, y2 = y1 + cardH;

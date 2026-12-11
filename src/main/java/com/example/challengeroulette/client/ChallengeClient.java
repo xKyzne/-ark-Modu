@@ -15,6 +15,7 @@ import java.lang.reflect.Method;
 
 public class ChallengeClient implements ClientModInitializer {
     private static boolean swapped = false, swapFailed = false;
+    public static volatile String swapError = null;
 
     @Override
     public void onInitializeClient() {
@@ -55,6 +56,7 @@ public class ChallengeClient implements ClientModInitializer {
             swapped = !swapped;
         } catch (Throwable t) {
             swapFailed = true;
+            swapError = String.valueOf(t);
             System.err.println("[ChallengeRoulette] Tus degistirme basarisiz: " + t);
         }
     }
