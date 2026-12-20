@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 public final class Challenges {
-    public static final int COUNT = 29;
+    public static final int COUNT = 30;
     public static final List<ChallengeDef> ALL = new ArrayList<>();
 
     private static final String[] NAMES = {
@@ -13,7 +13,7 @@ public final class Challenges {
         "Pugo", "Kabak", "Sagoo", "DioWind", "Yuser",
         "Fotrix", "KöfteQ", "Emoli", "Mexrt", "YasoSoda",
         "Freaksting", "LucaFlaat_", "BnPink", "Walther White", "Arednell",
-        "Ligox", "ItzRealKagan", "Atleeth", "Leah"
+        "Ligox", "ItzRealKagan", "Atleeth", "Leah", "Elytraxx"
     };
     private static final String[] TITLES = {
         "Chat'e yazdığın mob yanında doğar",
@@ -44,7 +44,8 @@ public final class Challenges {
         "Her crafting table'a tıklayınca matematik sorusu gelir",
         "Lavlar yok olur",
         "Balta kullanmak yasak",
-        "Yerçekimine kapılan bloklara değme"
+        "Yerçekimine kapılan bloklara değme",
+        "Köylüler eşya ister, atmazsan bıçaklar"
     };
 
     static {

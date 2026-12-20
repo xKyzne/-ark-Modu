@@ -74,6 +74,11 @@ public final class Rules {
     private static int lavaLayer = 0;
     private static final Set<String> lavaDone = new HashSet<>();
     private static final Map<UUID, Integer> transforming = new HashMap<>();
+    // 30 - Elytraxx
+    private static final String NAME_ELY = "Elytraxx", NAME_YUSA = "Yusabakal";
+    private static boolean elyBroken = false;
+    private static final class AskState { Item item; int startCount; int until; int cooldown; String npc = ""; }
+    private static final Map<UUID, AskState> asks = new HashMap<>();
     // 9 - Wuzi / 11 - Pugo / 14 - DioWind
     private static final String NAME_MILYO = "Milyo", NAME_VERITY = "Verity", NAME_SEAT = "cr_seat";
     private static final String MILYO_NBT = "{profile:\"Milyo0\",CustomName:\"Milyo\",CustomNameVisible:1b,hide_description:1b,Health:1.0f,attributes:[{id:\"minecraft:max_health\",base:1.0d}]}";
@@ -132,6 +137,8 @@ public final class Rules {
         dstates.clear();
         lavaDone.clear();
         transforming.clear();
+        asks.clear();
+        elyBroken = false;
         sweepCursor = 0;
     }
 
@@ -674,6 +681,85 @@ public final class Rules {
         }
     }
 
+    // 30 - Elytraxx: köylüler Elytraxx, zombi köylüler Yusabakal olur; eşya ister, atmazsan bıçaklar
+    private static String npcNbt(String tex, String name, boolean useTexture) {
+        String prof = useTexture ? "{texture:\"challengeroulette:entity/" + tex + "\"}" : "\"" + name + "\"";
+        return "{profile:" + prof + ",CustomName:\"" + name + "\",CustomNameVisible:1b,hide_description:1b}";
+    }
+
+    private static void convertVillagers(MinecraftServer server, ServerPlayer p, int now) {
+        if (elyBroken || !(p.level() instanceof ServerLevel level)) return;
+        for (Mob v : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(10.0),
+                m -> (isType(m, "villager") || isType(m, "zombie_villager")) && !m.isBaby())) {
+            UUID sid = v.getUUID();
+            Integer start = transforming.get(sid);
+            if (start == null) {
+                transforming.put(sid, now);
+                continue;
+            }
+            String su = v.getStringUUID();
+            if (now % 2 == 0) {
+                ChallengeEngine.run(server, "execute at " + su + " run particle minecraft:poof ~ ~0.8 ~ 0.3 0.5 0.3 0.05 12 force");
+            }
+            if (now - start >= 30) {
+                transforming.remove(sid);
+                boolean zombie = isType(v, "zombie_villager");
+                String name = zombie ? NAME_YUSA : NAME_ELY;
+                String tex = zombie ? "yusabakal" : "elytraxx";
+                boolean ok = tryMannequin(server, level, su, "~ ~ ~", npcNbt(tex, name, true), npcNbt(tex, name, false),
+                    name, v.getBoundingBox().inflate(2.0));
+                if (!ok) {
+                    elyBroken = true;
+                    ChallengeEngine.broadcast(server, "Köylü karakteri oluşturulamadı (mannequin komutu çalışmadı).");
+                    return;
+                }
+                ChallengeEngine.run(server, "execute at " + su + " run particle minecraft:cloud ~ ~1 ~ 0.4 0.6 0.4 0.1 30 force");
+                v.discard();
+            }
+        }
+    }
+
+    private static void villagerTick(MinecraftServer server, ServerPlayer p, int now) {
+        if (!(p.level() instanceof ServerLevel level)) return;
+        LivingEntity nearest = null;
+        double best = 1e9;
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0),
+                x -> named(x, NAME_ELY) || named(x, NAME_YUSA))) {
+            steer(e, p, 0.28, 1.0, false);
+            double d = e.distanceTo(p);
+            if (d < best) {
+                best = d;
+                nearest = e;
+            }
+        }
+        AskState s = asks.computeIfAbsent(p.getUUID(), k -> new AskState());
+        if (s.item != null) {
+            if (countItem(p, s.item) < s.startCount) {
+                ChallengeEngine.broadcast(server, s.npc + ": Teşekkürler!");
+                s.item = null;
+                s.cooldown = now + 400;
+            } else if (now >= s.until) {
+                ChallengeEngine.broadcast(server, s.npc + " seni bıçakladı!");
+                ChallengeEngine.run(server, "damage " + p.getStringUUID() + " 4 minecraft:generic");
+                s.item = null;
+                s.cooldown = now + 300;
+            }
+        } else if (nearest != null && best < 3.0 && now >= s.cooldown && p.isAlive()) {
+            List<Integer> slots = new ArrayList<>();
+            for (int i = 0; i < p.getInventory().getContainerSize(); i++) {
+                if (!p.getInventory().getItem(i).isEmpty()) slots.add(i);
+            }
+            if (!slots.isEmpty()) {
+                ItemStack st = p.getInventory().getItem(slots.get(RNG.nextInt(slots.size())));
+                s.item = st.getItem();
+                s.startCount = countItem(p, s.item);
+                s.until = now + 200;
+                s.npc = nearest.getName().getString();
+                ChallengeEngine.broadcast(server, s.npc + ": Bana " + st.getHoverName().getString() + " at, yoksa seni bıçaklarım!");
+            }
+        }
+    }
+
     // 22 - LucaFlaat_: normal (pasif) moblar da zombi hızında koşup vurur
     private static void chasePassives(MinecraftServer server, ServerPlayer p, int now) {
         if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
@@ -798,6 +884,14 @@ public final class Rules {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 convertSheep(server, p, now);
                 milyoTick(server, p, now);
+            }
+        }
+
+        // 30 - Elytraxx (köylüler)
+        if (ChallengeEngine.isActive(30)) {
+            for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+                convertVillagers(server, p, now);
+                villagerTick(server, p, now);
             }
         }
 
