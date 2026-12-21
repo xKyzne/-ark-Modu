@@ -3,6 +3,7 @@ package com.example.challengeroulette.client;
 import com.example.challengeroulette.ChallengeEngine;
 import com.example.challengeroulette.ChallengeMod;
 import com.example.challengeroulette.SyncPayload;
+import com.example.challengeroulette.WarnPayload;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -30,11 +31,14 @@ public class ChallengeClient implements ClientModInitializer {
             if (!ChallengeEngine.serverHere) ChallengeEngine.applySync(payload.data());
         });
 
+        ClientPlayNetworking.registerGlobalReceiver(WarnPayload.TYPE, (payload, context) -> ChallengeHud.showWarn(payload.data()));
+
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             // 12 - Kabak: envanter kapalı (sadece hotbar)
             if (ChallengeEngine.isActive(12)
                 && (client.gui.screen() instanceof InventoryScreen || client.gui.screen() instanceof CreativeModeInventoryScreen)) {
                 client.gui.setScreen(null);
+                ChallengeHud.showWarn("Envanteri açamazsın!");
             }
             // 20 - YasoSoda: tuş atamaları ters (W<->S, A<->D)
             if (ChallengeEngine.isActive(20) != swapped) swapKeys(client);

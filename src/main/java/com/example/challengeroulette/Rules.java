@@ -6,6 +6,7 @@ import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -15,7 +16,9 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
@@ -67,7 +70,9 @@ public final class Rules {
     private static final Set<String> COOKED_EXTRA = Set.of("baked_potato", "bread", "cookie", "pumpkin_pie",
         "mushroom_stew", "rabbit_stew", "beetroot_soup", "suspicious_stew", "dried_kelp");
     // 26 - Ligox
-    private static final Map<UUID, Integer> mathAnswer = new HashMap<>();
+    private static final Map<UUID, Integer> mathCorrect = new HashMap<>();
+    private static final Map<UUID, int[]> mathOptions = new HashMap<>();
+    private static final Map<UUID, UUID> verityOwner = new HashMap<>();
     private static final Map<UUID, String> mathText = new HashMap<>();
     private static final Set<UUID> mathAllowed = new HashSet<>();
     // 27 - ItzRealKagan
@@ -104,7 +109,7 @@ public final class Rules {
     private static final Map<UUID, int[]> mining = new HashMap<>();
 
     // 4 - Denizhix
-    private static final int RADIUS = 10, PER_TICK = 6;
+    private static final int RADIUS = 10, PER_TICK = 3;
     private static final List<int[]> OFFSETS = new ArrayList<>();
     private static int sweepCursor = 0;
     static {
@@ -125,7 +130,8 @@ public final class Rules {
         lastRandomSpawn = -100;
         damageAcc.clear();
         lastHint.clear();
-        mathAnswer.clear();
+        mathCorrect.clear();
+        mathOptions.clear();
         mathText.clear();
         mathAllowed.clear();
         lavaLayer = 0;
@@ -138,6 +144,7 @@ public final class Rules {
         lavaDone.clear();
         transforming.clear();
         asks.clear();
+        verityOwner.clear();
         elyBroken = false;
         sweepCursor = 0;
     }
@@ -168,15 +175,9 @@ public final class Rules {
         });
 
         // 28 - Atleeth: balta kullanmak yasak (kırma, vurma, soyma)
-        AttackBlockCallback.EVENT.register((player, world, hand, pos, direction) ->
-            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
-                ? InteractionResult.FAIL : InteractionResult.PASS);
-        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) ->
-            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
-                ? InteractionResult.FAIL : InteractionResult.PASS);
-        UseBlockCallback.EVENT.register((player, world, hand, hitResult) ->
-            ChallengeEngine.isActive(28) && player.getItemInHand(hand).is(ItemTags.AXES)
-                ? InteractionResult.FAIL : InteractionResult.PASS);
+        AttackBlockCallback.EVENT.register((player, world, hand, pos, direction) -> axeCheck(player, world.isClientSide(), hand));
+        AttackEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> axeCheck(player, world.isClientSide(), hand));
+        UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> axeCheck(player, world.isClientSide(), hand));
 
         // 26 - Ligox: crafting table'a tıklayınca önce matematik sorusu
         UseBlockCallback.EVENT.register((player, world, hand, hitResult) -> {
@@ -186,9 +187,7 @@ public final class Rules {
             if (mathAllowed.remove(sp.getUUID())) return InteractionResult.PASS;
             MinecraftServer server = world.getServer();
             if (server == null) return InteractionResult.PASS;
-            String q = mathText.get(sp.getUUID());
-            if (q == null) q = newQuestion(sp.getUUID());
-            ChallengeEngine.broadcast(server, "Crafting table için soru: " + q + "  (cevabı chat'e yaz)");
+            showMath(server, sp, false);
             return InteractionResult.FAIL;
         });
     }
@@ -199,7 +198,6 @@ public final class Rules {
 
     // 1 - NexaCore: chat'e yazılan mob yanında doğar
     private static void onChat(String text, ServerPlayer sender) {
-        if (ChallengeEngine.isActive(26) && handleMath(sender, text)) return;
         if (!ChallengeEngine.isActive(1)) return;
         MinecraftServer server = sender.level().getServer();
         if (server == null) return;
@@ -380,7 +378,7 @@ public final class Rules {
         }
     }
 
-    // 26 - Ligox: soru üretme ve cevap kontrolü
+    // 26 - Ligox: crafting table'a tıklayınca 3 şıklı soru penceresi (diyalog) açılır
     private static String newQuestion(UUID id) {
         int kind = RNG.nextInt(3);
         int a, b, ans;
@@ -393,32 +391,52 @@ public final class Rules {
             a = 3 + RNG.nextInt(10); b = 3 + RNG.nextInt(10); ans = a * b; op = "x";
         }
         String text = a + " " + op + " " + b + " = ?";
-        mathAnswer.put(id, ans);
+        int w1, w2;
+        do { w1 = ans + (1 + RNG.nextInt(9)) * (RNG.nextBoolean() ? 1 : -1); } while (w1 == ans);
+        do { w2 = ans + (1 + RNG.nextInt(9)) * (RNG.nextBoolean() ? 1 : -1); } while (w2 == ans || w2 == w1);
+        int pos = RNG.nextInt(3);
+        int[] wrong = {w1, w2};
+        int[] opts = new int[3];
+        int wi = 0;
+        for (int i = 0; i < 3; i++) opts[i] = (i == pos) ? ans : wrong[wi++];
         mathText.put(id, text);
+        mathCorrect.put(id, pos + 1);
+        mathOptions.put(id, opts);
         return text;
     }
 
-    private static boolean handleMath(ServerPlayer sender, String text) {
-        Integer ans = mathAnswer.get(sender.getUUID());
-        if (ans == null) return false;
-        int val;
-        try {
-            val = Integer.parseInt(text.trim());
-        } catch (NumberFormatException e) {
-            return false;
+    private static void showMath(MinecraftServer server, ServerPlayer p, boolean fresh) {
+        UUID id = p.getUUID();
+        if (fresh || mathText.get(id) == null) newQuestion(id);
+        String q = mathText.get(id);
+        int[] opts = mathOptions.get(id);
+        StringBuilder actions = new StringBuilder();
+        for (int i = 0; i < 3; i++) {
+            if (i > 0) actions.append(',');
+            actions.append("{label:\"").append(opts[i]).append("\",action:{type:\"minecraft:run_command\",command:\"challenge cevap ")
+                .append(i + 1).append("\"}}");
         }
-        MinecraftServer server = sender.level().getServer();
-        if (server == null) return true;
-        UUID id = sender.getUUID();
-        if (val == ans) {
-            mathAnswer.remove(id);
+        ChallengeEngine.run(server, "dialog show " + p.getStringUUID()
+            + " {type:\"minecraft:multi_action\",title:\"Crafting table: " + q + "\",columns:3,actions:[" + actions + "]}");
+    }
+
+    /** /challenge cevap <1-3> komutu bunu çağırır */
+    public static void mathChoose(ServerPlayer sp, int choice) {
+        MinecraftServer server = sp.level().getServer();
+        if (server == null) return;
+        UUID id = sp.getUUID();
+        Integer correct = mathCorrect.get(id);
+        if (correct == null) return;
+        if (choice == correct) {
+            mathCorrect.remove(id);
             mathText.remove(id);
+            mathOptions.remove(id);
             mathAllowed.add(id);
-            server.execute(() -> ChallengeEngine.broadcast(server, "Doğru! Şimdi crafting table'a tekrar tıkla."));
+            ChallengeEngine.broadcast(server, "Doğru! Crafting table'a tekrar tıkla.");
         } else {
-            server.execute(() -> ChallengeEngine.broadcast(server, "Yanlış! Yeni soru: " + newQuestion(id)));
+            ChallengeEngine.broadcast(server, "Yanlış! Yeni soru.");
+            showMath(server, sp, true);
         }
-        return true;
     }
 
     // 16 - Fotrix: baktığın çimenli topraklar (çimen blokları) yok olur
@@ -622,8 +640,15 @@ public final class Rules {
     // Uzaklaşırsa ışınlanır; oyuncu başka boyuta geçince yeni Verity'ler yanında doğar.
     private static void verityTick(MinecraftServer server, ServerPlayer p, int now) {
         if (!(p.level() instanceof ServerLevel level)) return;
-        List<LivingEntity> vs = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0),
-            e -> isVerity(e));
+        List<LivingEntity> vs = new ArrayList<>();
+        for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(48.0), x -> isVerity(x))) {
+            UUID owner = verityOwner.get(e.getUUID());
+            if (owner == null) {
+                owner = p.getUUID();
+                verityOwner.put(e.getUUID(), owner);
+            }
+            if (owner.equals(p.getUUID())) vs.add(e);
+        }
         for (LivingEntity e : vs) {
             double dx = p.getX() - e.getX(), dz = p.getZ() - e.getZ();
             double dist = Math.sqrt(dx * dx + dz * dz);
@@ -642,6 +667,11 @@ public final class Rules {
             String coords = String.format(Locale.ROOT, "~%.1f ~ ~%.1f", ox, oz);
             boolean okSpawn = tryMannequin(server, level, p.getStringUUID(), coords, verityTex(alt), verityName(alt),
                 alt ? NAME_VERITY_ALT : NAME_VERITY, p.getBoundingBox().inflate(48.0));
+            if (okSpawn) {
+                for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(8.0), x -> isVerity(x))) {
+                    verityOwner.putIfAbsent(e.getUUID(), p.getUUID());
+                }
+            }
             if (!okSpawn) {
                 verityBroken = true;
                 ChallengeEngine.broadcast(server, "Verity oluşturulamadı (mannequin komutu çalışmadı).");
@@ -687,10 +717,19 @@ public final class Rules {
         return "{profile:" + prof + ",CustomName:\"" + name + "\",CustomNameVisible:1b,hide_description:1b}";
     }
 
+    // Komut başarılı olursa true (örn. "execute if entity ..." koşulu doğruysa)
+    private static boolean testCommand(MinecraftServer server, String cmd) {
+        try {
+            return server.getCommands().getDispatcher().execute(cmd, server.createCommandSourceStack().withSuppressedOutput()) > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private static void convertVillagers(MinecraftServer server, ServerPlayer p, int now) {
         if (elyBroken || !(p.level() instanceof ServerLevel level)) return;
         for (Mob v : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(10.0),
-                m -> (isType(m, "villager") || isType(m, "zombie_villager")) && !m.isBaby())) {
+                m -> isType(m, "villager") && !m.isBaby())) {
             UUID sid = v.getUUID();
             Integer start = transforming.get(sid);
             if (start == null) {
@@ -703,9 +742,10 @@ public final class Rules {
             }
             if (now - start >= 30) {
                 transforming.remove(sid);
-                boolean zombie = isType(v, "zombie_villager");
-                String name = zombie ? NAME_YUSA : NAME_ELY;
-                String tex = zombie ? "yusabakal" : "elytraxx";
+                boolean nitwit = testCommand(server, "execute as " + su
+                    + " if entity @s[nbt={VillagerData:{profession:\"minecraft:nitwit\"}}]");
+                String name = nitwit ? NAME_YUSA : NAME_ELY;
+                String tex = nitwit ? "yusabakal" : "elytraxx";
                 boolean ok = tryMannequin(server, level, su, "~ ~ ~", npcNbt(tex, name, true), npcNbt(tex, name, false),
                     name, v.getBoundingBox().inflate(2.0));
                 if (!ok) {
@@ -795,16 +835,37 @@ public final class Rules {
         ChallengeEngine.broadcast(server, "5 kalp hasar aldın, envanterinden bir eşya silindi: " + name);
     }
 
-    // 23 / 25: ekranın altında kısa uyarı (en fazla 3 saniyede bir)
-    private static void hint(MinecraftServer server, ServerPlayer p, String text, int now) {
+    // Yasaklı şey denenince oyuncuya kırmızı titreyen uyarı gönderir (en fazla 1,5 saniyede bir)
+    public static void warn(ServerPlayer p, String text) {
+        MinecraftServer server = p.level().getServer();
+        if (server == null) return;
+        int now = server.getTickCount();
         Integer last = lastHint.get(p.getUUID());
-        if (last != null && now - last < 60) return;
+        if (last != null && now - last < 30) return;
         lastHint.put(p.getUUID(), now);
-        ChallengeEngine.run(server, "title " + p.getStringUUID() + " actionbar {\"text\":\"" + text + "\"}");
+        if (ServerPlayNetworking.canSend(p, WarnPayload.TYPE)) ServerPlayNetworking.send(p, new WarnPayload(text));
+    }
+
+    private static void hint(MinecraftServer server, ServerPlayer p, String text, int now) {
+        warn(p, text);
+    }
+
+    private static InteractionResult axeCheck(Player player, boolean client, InteractionHand hand) {
+        if (!ChallengeEngine.isActive(28) || !player.getItemInHand(hand).is(ItemTags.AXES)) return InteractionResult.PASS;
+        if (!client && player instanceof ServerPlayer sp) warn(sp, "Balta kullanamazsın!");
+        return InteractionResult.FAIL;
+    }
+
+    // Et ve balık ürünleri (vejetaryen yiyemez): çiğ/pişmiş et, balık, çürük et, tavşan yahnisi
+    private static final Set<String> MEATS = Set.of("beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon",
+        "tropical_fish", "pufferfish", "rotten_flesh", "rabbit_stew");
+
+    private static boolean isMeat(String path) {
+        return path.startsWith("cooked_") || MEATS.contains(path);
     }
 
     private static boolean isCooked(String path) {
-        return path.startsWith("cooked_") || COOKED_EXTRA.contains(path);
+        return path.startsWith("cooked_");
     }
 
     // 19 - Mexrt (kalkan) ve 28 - Atleeth (balta): her yerden tamamen silinir
@@ -823,10 +884,24 @@ public final class Rules {
         }
     }
 
+    // /challenge reset: challenge'ların bıraktığı izleri temizler
+    public static void cleanup(MinecraftServer server) {
+        ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Milyo]");
+        ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Verity]");
+        ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=\"Verity \"]");
+        ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Elytraxx]");
+        ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Yusabakal]");
+        ChallengeEngine.run(server, "kill @e[type=minecraft:armor_stand,name=cr_seat]");
+        ChallengeEngine.run(server, "attribute @a minecraft:scale base set 1");
+        ChallengeEngine.run(server, "attribute @a minecraft:max_health base set 20");
+        ChallengeEngine.run(server, "effect clear @a minecraft:blindness");
+    }
+
     // Her tick
     public static void tick(MinecraftServer server) {
         int now = server.getTickCount();
         if (ChallengeEngine.active.isEmpty() && cleans.isEmpty()) return;
+        boolean animating = ChallengeEngine.spinTick >= 0 || ChallengeEngine.cardTick >= 0; // çark/kart sırasında ağır işler durur
 
         if (ChallengeEngine.isActive(6)) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
@@ -853,7 +928,7 @@ public final class Rules {
         }
 
         boolean sweepLogs = ChallengeEngine.isActive(4), sweepLeaves = ChallengeEngine.isActive(18);
-        if (sweepLogs || sweepLeaves) sweep(server, sweepLogs, sweepLeaves);
+        if ((sweepLogs || sweepLeaves) && !animating && now % 2 == 0) sweep(server, sweepLogs, sweepLeaves);
 
         // 13 - Sagoo: suya girersen saniyede yarım kalp hasar
         if (ChallengeEngine.isActive(13) && now % 20 == 0) {
@@ -873,7 +948,10 @@ public final class Rules {
         boolean noShield = ChallengeEngine.isActive(19), noAxe = ChallengeEngine.isActive(28);
         if (noShield || noAxe) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-                if (noShield && p.isUsingItem() && p.getUseItem().is(Items.SHIELD)) p.stopUsingItem();
+                if (noShield && p.isUsingItem() && p.getUseItem().is(Items.SHIELD)) {
+                    p.stopUsingItem();
+                    hint(server, p, "Kalkan kullanamazsın!", now);
+                }
                 purge(p, noShield, noAxe);
             }
         }
@@ -924,7 +1002,7 @@ public final class Rules {
         }
 
         // 27 - ItzRealKagan
-        if (ChallengeEngine.isActive(27)) lavaSweep(server);
+        if (ChallengeEngine.isActive(27) && !animating && now % 3 == 0) lavaSweep(server);
 
         // 29 - Leah: yerçekimi bloklarına dokunma
         if (ChallengeEngine.isActive(29) && now % 20 == 0) {
@@ -951,9 +1029,9 @@ public final class Rules {
                 if (noCooked && isCooked(path)) {
                     p.stopUsingItem();
                     hint(server, p, "Pişmiş hiçbir şeyi yiyemezsin", now);
-                } else if (vegan && !(u.is(Items.APPLE) || u.is(Items.CARROT) || u.is(Items.BREAD))) {
+                } else if (vegan && isMeat(path)) {
                     p.stopUsingItem();
-                    hint(server, p, "Vegansın: sadece elma, havuç ve ekmek yiyebilirsin", now);
+                    hint(server, p, "Vejetaryensin: et ve balık yiyemezsin", now);
                 }
             }
         }

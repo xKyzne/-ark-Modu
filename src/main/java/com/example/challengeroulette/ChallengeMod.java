@@ -12,6 +12,7 @@ public class ChallengeMod implements ModInitializer {
     @Override
     public void onInitialize() {
         PayloadTypeRegistry.clientboundPlay().register(SyncPayload.TYPE, SyncPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(WarnPayload.TYPE, WarnPayload.CODEC);
         Rules.register();
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> ChallengeCommands.register(dispatcher));
         ServerTickEvents.END_SERVER_TICK.register(ChallengeEngine::tick);

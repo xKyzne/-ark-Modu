@@ -60,6 +60,31 @@ public final class ChallengeHud {
         int ct = ChallengeEngine.cardTick;
         if (ct >= 0) card(g, mc, partial, sw, sh, u, ct);
         info(g, mc, sw);
+        warn(g, mc, sw, sh);
+    }
+
+    // Kırmızı, titreyen uyarı (ekranın altında)
+    private static String warnText = null;
+    private static long warnStart = 0;
+
+    public static void showWarn(String t) {
+        warnText = t;
+        warnStart = System.currentTimeMillis();
+    }
+
+    private static void warn(GuiGraphicsExtractor g, Minecraft mc, int sw, int sh) {
+        if (warnText == null) return;
+        long age = System.currentTimeMillis() - warnStart;
+        if (age > 2200) {
+            warnText = null;
+            return;
+        }
+        int shake = (int) Math.round(Math.sin(age / 25.0) * 3.0 * (1.0 - age / 2200.0));
+        String t = warnText;
+        int w = mc.font.width(t);
+        int x = (sw - w) / 2 + shake, y = sh - 66;
+        g.fill(x - 4, y - 3, x + w + 4, y + 11, 0xAA000000);
+        g.text(mc.font, t, x, y, 0xFFFF3B3B, true);
     }
 
     // Üst orta: kaç challenge açık, sıradakine ne kadar var + süreli challenge'ların geri sayımı

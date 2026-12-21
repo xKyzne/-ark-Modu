@@ -124,7 +124,6 @@ public final class ChallengeEngine {
         if (dur != null) timedLeft.put(id, dur);
         cardId = id;
         cardTick = 0;
-        broadcast(server, "Challenge: " + d.title + " | Fikir: " + d.youtuber);
         save(server);
     }
 
@@ -236,8 +235,10 @@ public final class ChallengeEngine {
         } catch (Exception ignored) {}
     }
 
+    // Challenge mesajları chat'e değil ekranın altındaki aksiyon çubuğuna yazılır
     public static void broadcast(MinecraftServer server, String msg) {
-        server.getPlayerList().broadcastSystemMessage(Component.literal(msg), false);
+        String clean = msg.replace("\\", "").replace("\"", "'");
+        run(server, "title @a actionbar {\"text\":\"" + clean + "\"}");
     }
 
     private static Path file(MinecraftServer s) {

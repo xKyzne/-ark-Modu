@@ -6,6 +6,7 @@ import com.mojang.brigadier.arguments.IntegerArgumentType;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
 
 public final class ChallengeCommands {
     private static int msg(CommandSourceStack src, String text) {
@@ -33,6 +34,7 @@ public final class ChallengeCommands {
                 return msg(c.getSource(), "Sure atlandi.");
             }))
             .then(Commands.literal("reset").executes(c -> {
+                Rules.cleanup(c.getSource().getServer());
                 ChallengeEngine.resetState();
                 ChallengeEngine.save(c.getSource().getServer());
                 return msg(c.getSource(), "Sifirlandi.");
@@ -55,6 +57,12 @@ public final class ChallengeCommands {
                     int m = IntegerArgumentType.getInteger(c, "dakika");
                     ChallengeEngine.intervalTicks = m * 60 * 20;
                     return msg(c.getSource(), "Aralik: " + m + " dk");
+                })))
+            .then(Commands.literal("cevap").then(Commands.argument("n", IntegerArgumentType.integer(1, 3))
+                .executes(c -> {
+                    ServerPlayer sp = c.getSource().getPlayer();
+                    if (sp != null) Rules.mathChoose(sp, IntegerArgumentType.getInteger(c, "n"));
+                    return 1;
                 })))
             .then(Commands.literal("boy").then(Commands.argument("olcek", DoubleArgumentType.doubleArg(0.1, 10))
                 .executes(c -> {
