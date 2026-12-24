@@ -4,6 +4,7 @@ import com.example.challengeroulette.ChallengeEngine;
 import com.example.challengeroulette.ChallengeMod;
 import com.example.challengeroulette.SyncPayload;
 import com.example.challengeroulette.WarnPayload;
+import com.example.challengeroulette.MathQuestionPayload;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -32,6 +33,9 @@ public class ChallengeClient implements ClientModInitializer {
         });
 
         ClientPlayNetworking.registerGlobalReceiver(WarnPayload.TYPE, (payload, context) -> ChallengeHud.showWarn(payload.data()));
+        ClientPlayNetworking.registerGlobalReceiver(MathQuestionPayload.TYPE, (payload, context) ->
+            context.client().execute(() -> context.client().gui.setScreen(new MathQuestionScreen(
+                payload.question(), payload.option1(), payload.option2(), payload.option3()))));
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             // 12 - Kabak: envanter kapalı (sadece hotbar)

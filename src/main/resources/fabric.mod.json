@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "challengeroulette",
-  "version": "0.1.0",
+  "version": "0.1.5",
   "name": "Challenge Roulette",
   "description": "Her 15 dakikada bir rastgele challenge.",
   "environment": "*",

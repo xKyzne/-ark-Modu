@@ -13,6 +13,11 @@ public class ChallengeMod implements ModInitializer {
     public void onInitialize() {
         PayloadTypeRegistry.clientboundPlay().register(SyncPayload.TYPE, SyncPayload.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(WarnPayload.TYPE, WarnPayload.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(MathQuestionPayload.TYPE, MathQuestionPayload.CODEC);
+        PayloadTypeRegistry.serverboundPlay().register(MathAnswerPayload.TYPE, MathAnswerPayload.CODEC);
+        net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.registerGlobalReceiver(
+            MathAnswerPayload.TYPE, (payload, context) ->
+                context.server().execute(() -> Rules.mathChoose(context.player(), payload.choice())));
         Rules.register();
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> ChallengeCommands.register(dispatcher));
         ServerTickEvents.END_SERVER_TICK.register(ChallengeEngine::tick);

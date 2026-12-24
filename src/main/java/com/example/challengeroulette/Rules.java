@@ -7,9 +7,14 @@ import net.fabricmc.fabric.api.event.player.UseBlockCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
 import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.minecraft.world.inventory.CraftingMenu;
+import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.SimpleMenuProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.tags.TagKey;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -65,16 +70,16 @@ public final class Rules {
     private static final Random RNG = new Random();
     private static List<String> randomPool = null;
     private static int lastRandomSpawn = -100;
+    private static String lastRandomMob = "";
     private static final Map<UUID, Float> damageAcc = new HashMap<>();
     private static final Map<UUID, Integer> lastHint = new HashMap<>();
-    private static final Set<String> COOKED_EXTRA = Set.of("baked_potato", "bread", "cookie", "pumpkin_pie",
-        "mushroom_stew", "rabbit_stew", "beetroot_soup", "suspicious_stew", "dried_kelp");
+    private static final TagKey<Item> COOKED_TAG = TagKey.create(Registries.ITEM, Identifier.tryParse("minecraft:cooked"));
     // 26 - Ligox
     private static final Map<UUID, Integer> mathCorrect = new HashMap<>();
     private static final Map<UUID, int[]> mathOptions = new HashMap<>();
     private static final Map<UUID, UUID> verityOwner = new HashMap<>();
     private static final Map<UUID, String> mathText = new HashMap<>();
-    private static final Set<UUID> mathAllowed = new HashSet<>();
+    private static final Map<UUID, BlockPos> mathPositions = new HashMap<>();
     // 27 - ItzRealKagan
     private static int lavaLayer = 0;
     private static final Set<String> lavaDone = new HashSet<>();
@@ -93,7 +98,8 @@ public final class Rules {
     private static boolean milyoBroken = false, verityBroken = false;
     private static final Map<UUID, Integer> seatUntil = new HashMap<>();
     private static final Map<UUID, Integer> seatCooldown = new HashMap<>();
-    private static final Map<UUID, double[]> seatBase = new HashMap<>();
+    private static final Map<UUID, Map<BlockPos, BlockState>> seatBlocks = new HashMap<>();
+    private static final Map<UUID, ServerLevel> seatLevels = new HashMap<>();
     private static final class DState { int ref = -1; boolean lastUsing; int lastGapples; int maxHp = 20; }
     private static final Map<UUID, DState> dstates = new HashMap<>();
 
@@ -123,23 +129,38 @@ public final class Rules {
     private static final class BState { boolean lastUsing; int lastCount; int protectedUntil; int nextBlind = -1; }
     private static final Map<UUID, BState> bstates = new HashMap<>();
 
+    /** Kalan hasar (can puanı) bir sonraki Freaksting eşya silinmesine kadar. */
+    public static float freakDamageRemaining(UUID playerId) {
+        return Math.max(0.0f, 10.0f - damageAcc.getOrDefault(playerId, 0.0f));
+    }
+
+    /** DioWind'de bir sonraki can azalmasına kalan açlık puanı. */
+    public static int dioHungerRemaining(UUID playerId, int currentFood) {
+        DState state = dstates.get(playerId);
+        if (state == null || state.ref < 0) return 6;
+        return Math.max(0, currentFood - (state.ref - 6));
+    }
+
     public static void reset() {
         cleans.clear();
         mining.clear();
         bstates.clear();
         lastRandomSpawn = -100;
+        lastRandomMob = "";
         damageAcc.clear();
         lastHint.clear();
         mathCorrect.clear();
         mathOptions.clear();
         mathText.clear();
-        mathAllowed.clear();
+        mathPositions.clear();
         lavaLayer = 0;
         milyoBroken = false;
         verityBroken = false;
         seatUntil.clear();
         seatCooldown.clear();
-        seatBase.clear();
+        for (UUID id : new ArrayList<>(seatBlocks.keySet())) restoreSeat(id);
+        seatBlocks.clear();
+        seatLevels.clear();
         dstates.clear();
         lavaDone.clear();
         transforming.clear();
@@ -184,9 +205,9 @@ public final class Rules {
             if (world.isClientSide() || !ChallengeEngine.isActive(26)) return InteractionResult.PASS;
             if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
             if (!world.getBlockState(hitResult.getBlockPos()).is(Blocks.CRAFTING_TABLE)) return InteractionResult.PASS;
-            if (mathAllowed.remove(sp.getUUID())) return InteractionResult.PASS;
             MinecraftServer server = world.getServer();
             if (server == null) return InteractionResult.PASS;
+            mathPositions.put(sp.getUUID(), hitResult.getBlockPos().immutable());
             showMath(server, sp, false);
             return InteractionResult.FAIL;
         });
@@ -196,12 +217,49 @@ public final class Rules {
         ChallengeEngine.run(server, "damage " + p.getStringUUID() + " 1 minecraft:generic");
     }
 
+    private static String turkishMobId(String input) {
+        String key = input.replace('ı', 'i').replace('ğ', 'g').replace('ü', 'u')
+            .replace('ş', 's').replace('ö', 'o').replace('ç', 'c')
+            .replaceAll("[^a-z0-9 ]", "").trim().replaceAll("\\s+", " ");
+        Map<String, String> aliases = Map.ofEntries(
+            Map.entry("zombi", "minecraft:zombie"), Map.entry("zombie", "minecraft:zombie"),
+            Map.entry("iskelet", "minecraft:skeleton"), Map.entry("okcu iskelet", "minecraft:skeleton"),
+            Map.entry("creeper", "minecraft:creeper"), Map.entry("kriper", "minecraft:creeper"),
+            Map.entry("orumcek", "minecraft:spider"),
+            Map.entry("magara orumcegi", "minecraft:cave_spider"),
+            Map.entry("inek", "minecraft:cow"), Map.entry("koyun", "minecraft:sheep"),
+            Map.entry("domuz", "minecraft:pig"), Map.entry("tavuk", "minecraft:chicken"),
+            Map.entry("at", "minecraft:horse"), Map.entry("esek", "minecraft:donkey"),
+            Map.entry("katir", "minecraft:mule"), Map.entry("kurt", "minecraft:wolf"),
+            Map.entry("kopek", "minecraft:wolf"), Map.entry("kedi", "minecraft:cat"),
+            Map.entry("koylu", "minecraft:villager"),
+            Map.entry("demir golemi", "minecraft:iron_golem"), Map.entry("slime", "minecraft:slime"),
+            Map.entry("cadi", "minecraft:witch"),
+            Map.entry("enderman", "minecraft:enderman"), Map.entry("ghast", "minecraft:ghast"),
+            Map.entry("alev", "minecraft:blaze"), Map.entry("blaze", "minecraft:blaze"),
+            Map.entry("piglin", "minecraft:piglin"), Map.entry("hoglin", "minecraft:hoglin"),
+            Map.entry("magma kupu", "minecraft:magma_cube"), Map.entry("bogulmus", "minecraft:drowned"),
+            Map.entry("phantom", "minecraft:phantom"), Map.entry("guardian", "minecraft:guardian"),
+            Map.entry("yasli guardian", "minecraft:elder_guardian"), Map.entry("wither", "minecraft:wither"),
+            Map.entry("ender ejderhasi", "minecraft:ender_dragon"), Map.entry("ender dragon", "minecraft:ender_dragon"),
+            Map.entry("ari", "minecraft:bee"), Map.entry("balik", "minecraft:cod"),
+            Map.entry("yunus", "minecraft:dolphin"), Map.entry("kaplumbaga", "minecraft:turtle"),
+            Map.entry("tilki", "minecraft:fox"), Map.entry("panda", "minecraft:panda"),
+            Map.entry("ayi", "minecraft:polar_bear"), Map.entry("tavsan", "minecraft:rabbit"),
+            Map.entry("papagan", "minecraft:parrot"), Map.entry("yarasa", "minecraft:bat"),
+            Map.entry("gozlemci", "minecraft:allay")
+        );
+        return aliases.getOrDefault(key, input.trim().toLowerCase(Locale.ROOT).replace(' ', '_'));
+    }
+
     // 1 - NexaCore: chat'e yazılan mob yanında doğar
     private static void onChat(String text, ServerPlayer sender) {
         if (!ChallengeEngine.isActive(1)) return;
         MinecraftServer server = sender.level().getServer();
         if (server == null) return;
-        Identifier id = Identifier.tryParse(text.trim().toLowerCase(Locale.ROOT).replace(' ', '_'));
+        String raw = text.trim().toLowerCase(Locale.ROOT);
+        String mapped = turkishMobId(raw);
+        Identifier id = Identifier.tryParse(mapped);
         if (id == null) return;
         var opt = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
         if (opt.isEmpty()) return;
@@ -250,7 +308,13 @@ public final class Rules {
             }
             randomPool = list;
         }
-        return randomPool.isEmpty() ? null : randomPool.get(RNG.nextInt(randomPool.size()));
+        if (randomPool.isEmpty()) return null;
+        if (randomPool.size() == 1) return randomPool.get(0);
+        // Eşit olasılık korunur; aynı mobun arka arkaya gelmesi engellenir.
+        String chosen;
+        do { chosen = randomPool.get(RNG.nextInt(randomPool.size())); } while (chosen.equals(lastRandomMob));
+        lastRandomMob = chosen;
+        return chosen;
     }
 
     // 10 - HamsiTe: hayvanlardan yemek düşmez
@@ -294,7 +358,8 @@ public final class Rules {
         if (p.isAlive() && touches(p, 0.1, (lv, pos, st) -> GREENS.contains(st.getMapColor(lv, pos)))) damage(server, p);
     }
 
-    // 29 - Leah: yerçekimine kapılan bloklara (kum, çakıl, beton tozu, örs...) dokunursan hasar
+    // 29 - Leah: Minecraft'ta yerçekiminden etkilenen tüm bloklara dokunmak yasak.
+    // Fallable; kum, çakıl, beton tozu, örsler ve ejderha yumurtası gibi blokları kapsar.
     private static void gravityTouch(MinecraftServer server, ServerPlayer p) {
         if (p.isAlive() && touches(p, 0.1, (lv, pos, st) -> st.getBlock() instanceof Fallable)) damage(server, p);
     }
@@ -408,34 +473,38 @@ public final class Rules {
     private static void showMath(MinecraftServer server, ServerPlayer p, boolean fresh) {
         UUID id = p.getUUID();
         if (fresh || mathText.get(id) == null) newQuestion(id);
-        String q = mathText.get(id);
         int[] opts = mathOptions.get(id);
-        StringBuilder actions = new StringBuilder();
-        for (int i = 0; i < 3; i++) {
-            if (i > 0) actions.append(',');
-            actions.append("{label:\"").append(opts[i]).append("\",action:{type:\"minecraft:run_command\",command:\"challenge cevap ")
-                .append(i + 1).append("\"}}");
+        if (ServerPlayNetworking.canSend(p, MathQuestionPayload.TYPE)) {
+            ServerPlayNetworking.send(p, new MathQuestionPayload(mathText.get(id), opts[0], opts[1], opts[2]));
+        } else {
+            warn(p, "Ligox soru arayüzü için istemci modunun da yüklü olması gerekiyor.");
         }
-        ChallengeEngine.run(server, "dialog show " + p.getStringUUID()
-            + " {type:\"minecraft:multi_action\",title:\"Crafting table: " + q + "\",columns:3,actions:[" + actions + "]}");
     }
 
-    /** /challenge cevap <1-3> komutu bunu çağırır */
+    /** Ligox ekranından gelen seçimi işler; doğru cevap crafting ekranını açar. */
     public static void mathChoose(ServerPlayer sp, int choice) {
         MinecraftServer server = sp.level().getServer();
         if (server == null) return;
         UUID id = sp.getUUID();
         Integer correct = mathCorrect.get(id);
-        if (correct == null) return;
+        if (correct == null || choice < 1 || choice > 3) return;
         if (choice == correct) {
             mathCorrect.remove(id);
             mathText.remove(id);
             mathOptions.remove(id);
-            mathAllowed.add(id);
-            ChallengeEngine.broadcast(server, "Doğru! Crafting table'a tekrar tıkla.");
+            BlockPos pos = mathPositions.remove(id);
+            if (pos != null && sp.level() instanceof ServerLevel level
+                && level.getBlockState(pos).is(Blocks.CRAFTING_TABLE)
+                && sp.blockPosition().distSqr(pos) <= 64.0) {
+                sp.openMenu(new SimpleMenuProvider(
+                    (syncId, inventory, player) -> new CraftingMenu(syncId, inventory, ContainerLevelAccess.create(level, pos)),
+                    net.minecraft.network.chat.Component.translatable("container.crafting")));
+            } else {
+                ChallengeEngine.broadcast(server, "Doğru cevap! Çalışma masası artık açılabilir.");
+            }
         } else {
-            ChallengeEngine.broadcast(server, "Yanlış! Yeni soru.");
             showMath(server, sp, true);
+            warn(sp, "Yanlış cevap! Yeni soru geldi.");
         }
     }
 
@@ -518,14 +587,18 @@ public final class Rules {
         return level.getEntitiesOfClass(LivingEntity.class, box, e -> named(e, name)).size();
     }
 
+    private static String ownedTag(String nbt) {
+        return nbt.substring(0, nbt.length() - 1) + ",Tags:[\"challenge_roulette_owned\"]}";
+    }
+
     // Önce skin dosyasıyla, olmazsa oyuncu adıyla mannequin doğurur
     private static boolean tryMannequin(MinecraftServer server, ServerLevel level, String execAt, String coords,
                                         String nbtTex, String nbtName, String expect, AABB box) {
         int before = countNamed(level, box, expect);
         String base = "execute at " + execAt + " run summon minecraft:mannequin " + coords + " ";
-        ChallengeEngine.run(server, base + nbtTex);
+        ChallengeEngine.run(server, base + ownedTag(nbtTex));
         if (countNamed(level, box, expect) > before) return true;
-        ChallengeEngine.run(server, base + nbtName);
+        ChallengeEngine.run(server, base + ownedTag(nbtName));
         return countNamed(level, box, expect) > before;
     }
 
@@ -597,42 +670,54 @@ public final class Rules {
         seatTick(server, p, now);
     }
 
-    // Oyuncu görünmez bir koltuğa oturtulur ve 10 saniye boyunca piston gibi ileri geri sarsılır
+    // Milyo için gerçek, geçici observer saati + yapışkan piston + end rod düzeneği.
+    // Önceden bulunan blok durumları saklanır ve makine bitince aynen geri yüklenir.
     private static void startSeat(MinecraftServer server, ServerPlayer p, int now) {
-        seatUntil.put(p.getUUID(), now + 200);
-        seatCooldown.put(p.getUUID(), now + 800);
-        ChallengeEngine.run(server, "execute at " + p.getStringUUID()
-            + " run summon minecraft:armor_stand ~ ~ ~ {CustomName:\"cr_seat\",Invisible:1b,NoGravity:1b,Invulnerable:1b,Silent:1b}");
-        ChallengeEngine.broadcast(server, "Milyo seni makineye oturttu!");
+        UUID id = p.getUUID();
+        ServerLevel level = (ServerLevel) p.level();
+        BlockPos origin = p.blockPosition();
+        Map<BlockPos, BlockState> old = new HashMap<>();
+        BlockPos[] positions = new BlockPos[] {
+            origin.offset(1, 0, 0), origin.offset(2, 0, 0),
+            origin.offset(3, 0, 0), origin.offset(4, 0, 0)
+        };
+        for (BlockPos pos : positions) old.put(pos.immutable(), level.getBlockState(pos));
+        seatBlocks.put(id, old);
+        seatLevels.put(id, level);
+        seatUntil.put(id, now + 200);
+        seatCooldown.put(id, now + 800);
+
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run setblock ~1 ~ ~ minecraft:observer[facing=east]");
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run setblock ~2 ~ ~ minecraft:observer[facing=west]");
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run setblock ~3 ~ ~ minecraft:sticky_piston[facing=east]");
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run setblock ~4 ~ ~ minecraft:end_rod[facing=east]");
+        ChallengeEngine.run(server, "execute at " + p.getStringUUID() + " run summon minecraft:oak_boat ~5 ~1 ~ {CustomName:\"cr_milyo_boat\",Tags:[\"challenge_roulette_owned\"]}");
+        ChallengeEngine.run(server, "ride " + p.getStringUUID() + " mount @e[type=minecraft:oak_boat,name=cr_milyo_boat,distance=..8,sort=nearest,limit=1]");
+        ChallengeEngine.broadcast(server, "Milyo seni observer saatli piston makinesine oturttu!");
+    }
+
+    private static void restoreSeat(UUID id) {
+        Map<BlockPos, BlockState> old = seatBlocks.remove(id);
+        ServerLevel level = seatLevels.remove(id);
+        if (old != null && level != null) {
+            for (Map.Entry<BlockPos, BlockState> entry : old.entrySet())
+                level.setBlock(entry.getKey(), entry.getValue(), 3);
+        }
     }
 
     private static void seatTick(MinecraftServer server, ServerPlayer p, int now) {
         UUID id = p.getUUID();
         Integer until = seatUntil.get(id);
-        if (until == null || !(p.level() instanceof ServerLevel level)) return;
-        List<LivingEntity> stands = level.getEntitiesOfClass(LivingEntity.class, p.getBoundingBox().inflate(8.0),
-            e -> named(e, NAME_SEAT));
+        if (until == null) return;
         if (now >= until || !p.isAlive()) {
-            for (LivingEntity s : stands) s.discard();
+            ChallengeEngine.run(server, "kill @e[type=minecraft:oak_boat,name=cr_milyo_boat,distance=..12]");
             seatUntil.remove(id);
-            seatBase.remove(id);
+            restoreSeat(id);
             return;
         }
-        if (stands.isEmpty()) return;
-        LivingEntity stand = stands.get(0);
-        double[] base = seatBase.get(id);
-        if (base == null) {
-            base = new double[]{stand.getX(), stand.getY(), stand.getZ()};
-            seatBase.put(id, base);
-        }
-        if (!p.isPassenger() && now % 5 == 0) {
-            ChallengeEngine.run(server, "ride " + p.getStringUUID() + " mount " + stand.getStringUUID());
-        }
-        boolean out = (now / 2) % 2 == 0;
-        stand.setPos(base[0] + (out ? 0.7 : 0.0), base[1], base[2]);
-        if (now % 4 == 0) {
-            ChallengeEngine.run(server, "execute at " + p.getStringUUID()
-                + " run playsound minecraft:block.piston." + (out ? "extend" : "contract") + " block @a ~ ~ ~ 1 1");
+        // Oyuncu tekneye binemediyse (ör. sunucu gecikmesi), tekrar binmeyi dene.
+        if (!p.isPassenger() && now % 10 == 0) {
+            ChallengeEngine.run(server, "ride " + p.getStringUUID() + " mount @e[type=minecraft:oak_boat,name=cr_milyo_boat,distance=..8,sort=nearest,limit=1]");
         }
     }
 
@@ -707,6 +792,7 @@ public final class Rules {
     private static void angerMobs(ServerPlayer p) {
         if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
         for (Mob m : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(32.0))) {
+            if (isVerity(m)) continue;
             if (m instanceof Enemy || m instanceof NeutralMob) m.setTarget(p);
         }
     }
@@ -804,7 +890,7 @@ public final class Rules {
     private static void chasePassives(MinecraftServer server, ServerPlayer p, int now) {
         if (!p.isAlive() || !(p.level() instanceof ServerLevel level)) return;
         for (Mob m : level.getEntitiesOfClass(Mob.class, p.getBoundingBox().inflate(24.0))) {
-            if (m instanceof Enemy || m instanceof NeutralMob) continue;
+            if (m instanceof Enemy || m instanceof NeutralMob || isVerity(m)) continue;
             steer(m, p, 0.23, 1.0, false);
             if (m.distanceTo(p) < 1.6 && (now + m.getId()) % 20 == 0) {
                 ChallengeEngine.run(server, "damage " + p.getStringUUID() + " 3 minecraft:generic");
@@ -857,15 +943,17 @@ public final class Rules {
     }
 
     // Et ve balık ürünleri (vejetaryen yiyemez): çiğ/pişmiş et, balık, çürük et, tavşan yahnisi
-    private static final Set<String> MEATS = Set.of("beef", "porkchop", "chicken", "mutton", "rabbit", "cod", "salmon",
-        "tropical_fish", "pufferfish", "rotten_flesh", "rabbit_stew");
+    private static final Set<String> MEATS = Set.of(
+        "beef", "cooked_beef", "porkchop", "cooked_porkchop", "chicken", "cooked_chicken",
+        "mutton", "cooked_mutton", "rabbit", "cooked_rabbit", "cod", "cooked_cod",
+        "salmon", "cooked_salmon", "tropical_fish", "pufferfish", "rotten_flesh", "rabbit_stew");
 
     private static boolean isMeat(String path) {
-        return path.startsWith("cooked_") || MEATS.contains(path);
+        return MEATS.contains(path);
     }
 
-    private static boolean isCooked(String path) {
-        return path.startsWith("cooked_");
+    private static boolean isCooked(Item item) {
+        return BuiltInRegistries.ITEM.wrapAsHolder(item).is(COOKED_TAG);
     }
 
     // 19 - Mexrt (kalkan) ve 28 - Atleeth (balta): her yerden tamamen silinir
@@ -886,31 +974,60 @@ public final class Rules {
 
     // /challenge reset: challenge'ların bıraktığı izleri temizler
     public static void cleanup(MinecraftServer server) {
+        // Yalnızca bu moda ait etiketli varlıkları kaldır; aynı isimdeki oyuncu yapıları korunur.
+        ChallengeEngine.run(server, "kill @e[tag=challenge_roulette_owned]");
+        // Onceki surumlerde tag almadan dogmus challenge mannequin'lerini de temizle.
         ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Milyo]");
         ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Verity]");
         ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=\"Verity \"]");
         ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Elytraxx]");
         ChallengeEngine.run(server, "kill @e[type=minecraft:mannequin,name=Yusabakal]");
         ChallengeEngine.run(server, "kill @e[type=minecraft:armor_stand,name=cr_seat]");
+        // Reset, süreli challenge bitmiş olsa bile kalıcı attribute değişikliklerini geri alır.
         ChallengeEngine.run(server, "attribute @a minecraft:scale base set 1");
         ChallengeEngine.run(server, "attribute @a minecraft:max_health base set 20");
         ChallengeEngine.run(server, "effect clear @a minecraft:blindness");
+    }
+
+    // Hafif kozmetik parçacıklar: yalnızca 2 saniyede bir, düşük sayıda üretilir.
+    // Oynanışı değiştirmez; aktif challenge'ların görsel kimliğini güçlendirir.
+    private static void cosmeticTick(MinecraftServer server) {
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            if (!p.isAlive()) continue;
+            String at = "execute at " + p.getStringUUID() + " run particle ";
+            if (ChallengeEngine.isActive(2))
+                ChallengeEngine.run(server, at + "minecraft:happy_villager ~ ~1 ~ 0.35 0.45 0.35 0.01 3 force");
+            if (ChallengeEngine.isActive(7) && p.hasEffect(net.minecraft.world.effect.MobEffects.BLINDNESS))
+                ChallengeEngine.run(server, at + "minecraft:soul ~ ~1 ~ 0.3 0.45 0.3 0.015 4 force");
+            if (ChallengeEngine.isActive(9))
+                ChallengeEngine.run(server, at + "minecraft:note ~ ~1.1 ~ 0.35 0.45 0.35 0.01 2 force");
+            if (ChallengeEngine.isActive(11))
+                ChallengeEngine.run(server, at + "minecraft:end_rod ~ ~1 ~ 0.45 0.5 0.45 0.01 3 force");
+            if (ChallengeEngine.isActive(13) && p.isInWater())
+                ChallengeEngine.run(server, at + "minecraft:bubble ~ ~0.8 ~ 0.35 0.35 0.35 0.02 5 force");
+            if (ChallengeEngine.isActive(14) && p.getFoodData().getFoodLevel() <= 7)
+                ChallengeEngine.run(server, at + "minecraft:flame ~ ~1 ~ 0.25 0.35 0.25 0.005 3 force");
+            if (ChallengeEngine.isActive(15))
+                ChallengeEngine.run(server, at + "minecraft:enchant ~ ~1 ~ 0.35 0.5 0.35 0.1 5 force");
+            if (ChallengeEngine.isActive(22))
+                ChallengeEngine.run(server, at + "minecraft:angry_villager ~ ~1.8 ~ 0.4 0.3 0.4 0.01 2 force");
+            if (ChallengeEngine.isActive(29))
+                ChallengeEngine.run(server, at + "minecraft:falling_dust{block_state:{Name:\"minecraft:gravel\"}} ~ ~1 ~ 0.35 0.45 0.35 0.01 3 force");
+        }
     }
 
     // Her tick
     public static void tick(MinecraftServer server) {
         int now = server.getTickCount();
         if (ChallengeEngine.active.isEmpty() && cleans.isEmpty()) return;
+        if (now % 40 == 0) cosmeticTick(server);
         boolean animating = ChallengeEngine.spinTick >= 0 || ChallengeEngine.cardTick >= 0; // çark/kart sırasında ağır işler durur
 
         if (ChallengeEngine.isActive(6)) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 if (!p.isAlive() || !p.onGround()) continue;
-                BlockState feet = p.level().getBlockState(p.blockPosition());
                 BlockState below = p.level().getBlockState(p.blockPosition().below());
-                boolean dirt = below.is(BlockTags.DIRT) || below.is(Blocks.FARMLAND) || below.is(Blocks.DIRT_PATH)
-                    || feet.is(Blocks.FARMLAND) || feet.is(Blocks.DIRT_PATH);
-                if (dirt) ChallengeEngine.run(server, "kill " + p.getStringUUID());
+                if (below.is(Blocks.DIRT)) ChallengeEngine.run(server, "kill " + p.getStringUUID());
             }
         }
 
@@ -958,7 +1075,7 @@ public final class Rules {
         if (ChallengeEngine.isActive(7)) blindness(server, now);
 
         // 9 - Wuzi (Milyo koyunları)
-        if (ChallengeEngine.isActive(9)) {
+        if (ChallengeEngine.isActive(9) && !animating) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 convertSheep(server, p, now);
                 milyoTick(server, p, now);
@@ -966,7 +1083,7 @@ public final class Rules {
         }
 
         // 30 - Elytraxx (köylüler)
-        if (ChallengeEngine.isActive(30)) {
+        if (ChallengeEngine.isActive(30) && !animating) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 convertVillagers(server, p, now);
                 villagerTick(server, p, now);
@@ -974,7 +1091,7 @@ public final class Rules {
         }
 
         // 11 - Pugo (Verity)
-        if (ChallengeEngine.isActive(11)) {
+        if (ChallengeEngine.isActive(11) && !animating && now % 2 == 0) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) verityTick(server, p, now);
         }
 
@@ -984,10 +1101,10 @@ public final class Rules {
         }
 
         // 22 - LucaFlaat_
-        if (ChallengeEngine.isActive(22)) {
+        if (ChallengeEngine.isActive(22) && !animating) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                 if (now % 20 == 0) angerMobs(p);
-                chasePassives(server, p, now);
+                if (now % 4 == 0) chasePassives(server, p, now);
             }
         }
 
@@ -1018,7 +1135,7 @@ public final class Rules {
             }
         }
 
-        // 23 - BnPink (vegan) ve 25 - Arednell (pişmiş yok)
+        // 23 - BnPink (vejetaryen) ve 25 - Arednell (cooked etiketi)
         boolean vegan = ChallengeEngine.isActive(23), noCooked = ChallengeEngine.isActive(25);
         if (vegan || noCooked) {
             for (ServerPlayer p : server.getPlayerList().getPlayers()) {
@@ -1026,7 +1143,7 @@ public final class Rules {
                 ItemStack u = p.getUseItem();
                 if (!u.has(DataComponents.FOOD)) continue;
                 String path = BuiltInRegistries.ITEM.getKey(u.getItem()).getPath();
-                if (noCooked && isCooked(path)) {
+                if (noCooked && isCooked(u.getItem())) {
                     p.stopUsingItem();
                     hint(server, p, "Pişmiş hiçbir şeyi yiyemezsin", now);
                 } else if (vegan && isMeat(path)) {

@@ -3,6 +3,7 @@ package com.example.challengeroulette.client;
 import com.example.challengeroulette.ChallengeDef;
 import com.example.challengeroulette.ChallengeEngine;
 import com.example.challengeroulette.Challenges;
+import com.example.challengeroulette.Rules;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -100,12 +101,21 @@ public final class ChallengeHud {
             b = "Sıradaki: " + (left / 60) + ":" + String.format("%02d", left % 60);
         }
         List<String> lines = new ArrayList<>();
+        List<Integer> lineColors = new ArrayList<>();
         lines.add("Açık: " + open + "   |   " + b);
+        lineColors.add(WHITE);
         for (Map.Entry<Integer, Integer> e : ChallengeEngine.timedLeft.entrySet()) {
             ChallengeDef d = Challenges.get(e.getKey());
             if (d == null) continue;
             int sec = Math.max(0, e.getValue() / 20);
             lines.add(d.youtuber + "  " + (sec / 60) + ":" + String.format("%02d", sec % 60));
+            int color = switch (e.getKey()) {
+                case 12 -> 0xFFFFA500; // Kabak: turuncu
+                case 20 -> 0xFF90EE90; // YasoSoda: açık yeşil
+                case 22 -> 0xFFB56BFF; // LucaFlaat: mor
+                default -> 0xFFFFD54F;
+            };
+            lineColors.add(color);
         }
         int w = 0;
         for (String l : lines) w = Math.max(w, mc.font.width(l));
@@ -114,7 +124,20 @@ public final class ChallengeHud {
         g.fill(x1, y, x2, bottom, 0x88000000);
         for (int i = 0; i < lines.size(); i++) {
             String l = lines.get(i);
-            g.text(mc.font, l, (sw - mc.font.width(l)) / 2, y + 4 + i * 11, i == 0 ? WHITE : 0xFFFFD54F, true);
+            g.text(mc.font, l, (sw - mc.font.width(l)) / 2, y + 4 + i * 11, lineColors.get(i), true);
+        }
+        if (mc.player != null) {
+            int counterY = mc.getWindow().getGuiScaledHeight() - 54;
+            if (ChallengeEngine.isActive(21)) {
+                float remainHearts = Rules.freakDamageRemaining(mc.player.getUUID()) / 2.0f;
+                String counter = "♥  Eşya silinmesine: " + String.format(java.util.Locale.ROOT, "%.1f", remainHearts) + " kalp";
+                g.text(mc.font, counter, (sw - mc.font.width(counter)) / 2, counterY, 0xFFFF5555, true);
+            }
+            if (ChallengeEngine.isActive(14)) {
+                int hunger = Rules.dioHungerRemaining(mc.player.getUUID(), mc.player.getFoodData().getFoodLevel());
+                String counter = "●  Can azalmasına: " + hunger + " açlık puanı";
+                g.text(mc.font, counter, (sw - mc.font.width(counter)) / 2, counterY - (ChallengeEngine.isActive(21) ? 12 : 0), 0xFFFFB347, true);
+            }
         }
         String err = ChallengeClient.swapError;
         if (err != null) {

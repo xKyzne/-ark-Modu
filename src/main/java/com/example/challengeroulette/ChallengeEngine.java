@@ -31,7 +31,7 @@ public final class ChallengeEngine {
     public static volatile boolean serverHere = false; // bu bilgisayarda sunucu çalışıyor mu (host)
     // Süreli challenge'lar: numara -> kalan tick (12: 5 dk, 20: 5 dk, 22: 10 dk)
     public static final Map<Integer, Integer> timedLeft = new ConcurrentHashMap<>();
-    private static final Map<Integer, Integer> DURATIONS = Map.of(12, 6000, 20, 6000, 22, 12000);
+    private static final Map<Integer, Integer> DURATIONS = Map.of(12, 6000, 20, 6000, 22, 6000);
     public static final List<Integer> remaining = new CopyOnWriteArrayList<>();
     public static final List<Integer> active = new CopyOnWriteArrayList<>();
 
